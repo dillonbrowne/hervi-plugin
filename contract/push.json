@@ -1,0 +1,435 @@
+{
+ "contract": "hervi.push",
+ "schema_version": 1,
+ "topic": "me.dbee.hervi",
+ "default_relay": "https://relay.hervi.app",
+ "limits": {
+  "max_devices_per_profile": 5,
+  "device_stale_days": 30,
+  "debounce_s": 15,
+  "relay_timeout_s": 5,
+  "relay_retry_after_s": 2,
+  "max_relay_body_bytes": 1024,
+  "max_route_body_bytes": 2048,
+  "directory_max_chats": 200,
+  "max_attest_body_bytes": 16384
+ },
+ "formats": {
+  "token": {
+   "description": "An APNs device token as lowercase hex, 32 to 100 bytes.",
+   "pattern": "^([0-9a-f]{2}){32,100}$"
+  },
+  "device_id": {
+   "description": "The phone's own random id for this install, a lowercase UUID.",
+   "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  },
+  "key": {
+   "description": "The phone's 32 random bytes, base64url without padding (43 characters).",
+   "pattern": "^[A-Za-z0-9_-]{43}$"
+  },
+  "tag": {
+   "description": "A chat's tag: see tag below. 22 base64url characters.",
+   "pattern": "^[A-Za-z0-9_-]{22}$"
+  },
+  "rid": {
+   "description": "A registration's tag: see rid below. 16 base64url characters.",
+   "pattern": "^[A-Za-z0-9_-]{16}$"
+  },
+  "app_version": {
+   "description": "The app's version and build, as Settings shows it: 1.2 (420).",
+   "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)? \\([0-9]+\\)$"
+  },
+  "challenge": {"description": "A pass challenge: 53 bytes (see pass.challenge_layout), base64url without padding (71 characters).", "pattern": "^[A-Za-z0-9_-]{71}$"},
+  "pass": {"description": "A pass: 143 bytes (see pass.pass_layout), base64url without padding (191 characters).", "pattern": "^[A-Za-z0-9_-]{191}$"},
+  "key_id": {"description": "An App Attest key id: Apple's 32 bytes, base64url without padding (43 characters).", "pattern": "^[A-Za-z0-9_-]{43}$"},
+  "attestation": {
+   "description": "An App Attest attestation object (CBOR), base64url without padding. At most 16000 characters so a whole attest request fits limits.max_attest_body_bytes.",
+   "pattern": "^[A-Za-z0-9_-]{100,16000}$"
+  },
+  "assertion": {"description": "An App Attest assertion object (CBOR), base64url without padding.", "pattern": "^[A-Za-z0-9_-]{50,1366}$"}
+ },
+ "tag": {
+  "description": "HMAC-SHA256 under the phone's key of the message prefix plus the chat's id (the lineage root, the id the app lists the chat under), base64url without padding, the first 22 characters. Only the phone and its home computer can tell which chat a tag is.",
+  "algorithm": "HMAC-SHA256",
+  "message_prefix": "hervi.chat.v1:",
+  "length": 22
+ },
+ "rid": {
+  "description": "HMAC-SHA256 under the phone's key of the message, base64url without padding, the first 16 characters. A push whose rid isn't the phone's current one comes from an old registration (a home the phone left), so it shows only a neutral note.",
+  "algorithm": "HMAC-SHA256",
+  "message": "hervi.reg.v1",
+  "length": 16
+ },
+ "pass": {
+  "description": "The relay pass: proof, signed by the relay, that a genuine Hervi app attested this APNs token with Apple's App Attest. Stateless: the relay keeps nothing, the plugin carries the pass and sends it with each notify.",
+  "lifetime_s": 15552000,
+  "renew_after_s": 2592000,
+  "challenge_ttl_s": 300,
+  "app_id": "BMR25Y4DZP.me.dbee.hervi",
+  "aaguid": {"production": "appattest\u0000\u0000\u0000\u0000\u0000\u0000\u0000", "sandbox": "appattestdevelop"},
+  "derivation": {
+   "description": "Each key is the HMAC-SHA-256 of the label's UTF-8 bytes under the relay's secret (its bytes).",
+   "algorithm": "HMAC-SHA256",
+   "labels": {"pass_key": "hervi.pass.v1", "challenge_key": "hervi.challenge.v1", "secret_id": "hervi.pass.id.v1"},
+   "secret_id_bytes": 4
+  },
+  "challenge_layout": {
+   "description": "base64url without padding of these bytes. The HMAC is under the challenge key, over the 21 bytes before it.",
+   "fields": [
+    {"name": "version", "bytes": 1, "value": 1},
+    {"name": "iat", "bytes": 4, "encoding": "u32 big-endian"},
+    {"name": "random", "bytes": 16},
+    {"name": "hmac", "bytes": 32}
+   ],
+   "length": 53
+  },
+  "pass_layout": {
+   "description": "base64url without padding of these bytes. The HMAC is under the pass key, over the 111 bytes before it.",
+   "fields": [
+    {"name": "version", "bytes": 1, "value": 1},
+    {"name": "secret_id", "bytes": 4},
+    {"name": "environment", "bytes": 1, "values": {"sandbox": 0, "production": 1}},
+    {"name": "iat", "bytes": 4, "encoding": "u32 big-endian"},
+    {"name": "exp", "bytes": 4, "encoding": "u32 big-endian"},
+    {"name": "token_hash", "bytes": 32, "encoding": "SHA-256 of the token's lowercase hex text (its ASCII bytes)"},
+    {"name": "public_key", "bytes": 65, "encoding": "the attested P-256 public key, uncompressed (0x04, X, Y)"},
+    {"name": "hmac", "bytes": 32}
+   ],
+   "length": 143
+  },
+  "client_data": {
+   "description": "The UTF-8 text the app hashes (SHA-256) into App Attest's clientDataHash. Lines are joined by a line feed.",
+   "attest": "hervi.attest.v1\n<challenge>\n<token>\n<environment>",
+   "renew": "hervi.renew.v1\n<challenge>\n<pass>"
+  },
+  "vectors": {
+   "description": "Secret = bytes 0x00 to 0x1f. public_key is a real P-256 point (the generator times a fixed scalar).",
+   "secret_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "secret_id": "17ce9602",
+   "iat": 1800000000,
+   "exp": 1815552000,
+   "random": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+   "environment": "production",
+   "token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+   "public_key": "04c4c64bd3fc72807f1c2c8cbd9a215d829615291ce065eb5dcf80a570c8c3bb1b5e46907088647025d26289a1bc33d475f0d9b8beff15b6827c3987a1ef87f019",
+   "challenge": "AWtJ0gCgoaKjpKWmp6ipqqusra6v4VSMMtFbWpE74c7V_InzYN_3of-jf7OZGk1LTasEpmk",
+   "pass": "ARfOlgIBa0nSAGw3IAB5F15w6yI2h2sMADvlgpRpDA42tEwJR66A9ZnqnQOYMwTExkvT_HKAfxwsjL2aIV2ClhUpHOBl613PgKVwyMO7G15GkHCIZHAl0mKJobwz1HXw2bi-_xW2gnw5h6Hvh_AZoqAvEAtsKLQSx_6-d5aP1KcFNsDHxwCAyE6W7KfUP1k",
+   "attest_client_data_hash": "6148d829d8f5c54b6176e2a2438c850d231c4d8c04a0537fdb2bb3f0fe33077b",
+   "renew_client_data_hash": "05d4366ebd7f83cb1511750f8c5f15965e684a2af262342a916e04352ffb378a"
+  }
+ },
+ "vectors": [
+  {"key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "chat_id": "20261112_083416_19ab39", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp"},
+  {"key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "chat_id": "20261112_083954_88dfaf", "tag": "glbyk5GvZUhd79dRq2rW61", "rid": "OCP-6sKkUFdHeoBp"},
+  {"key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "chat_id": "", "tag": "JKF7ZnopSLx4EAaCW3a2Hx", "rid": "OCP-6sKkUFdHeoBp"},
+  {"key": "paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU", "chat_id": "20261112_083416_19ab39", "tag": "v4InlomLzN3r7a4SRcQX_P", "rid": "qGfNpFonfItJb1m7"},
+  {"key": "paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU", "chat_id": "", "tag": "aQqme-vKrQ2yleh4LxBkXm", "rid": "qGfNpFonfItJb1m7"}
+ ],
+ "copy": {
+  "description": "The notification text. The payload carries only the loc-keys; the app's String Catalog holds the text (the fallback when the Notification Service Extension can't run), and the extension uses the same text with the assistant's name as the title.",
+  "push.title": "Hervi",
+  "push.reply": "Your answer is ready.",
+  "push.approval": "I need your OK before I go ahead.",
+  "push.question": "I have a quick question.",
+  "push.test": "Notifications are working.",
+  "push.neutral": "Open Hervi to see what’s new."
+ },
+ "kinds": {
+  "reply": {
+   "description": "A reply finished while no app was attached to the chat.",
+   "body": "push.reply",
+   "category": "app.hervi.reply",
+   "interruption_level": "active",
+   "relevance": 0.6,
+   "ttl_s": {"default": 86400, "max": 86400}
+  },
+  "approval": {
+   "description": "An approval or a phone-tool card is waiting while no app is attached.",
+   "body": "push.approval",
+   "category": "app.hervi.approval",
+   "interruption_level": "time-sensitive",
+   "relevance": 1.0,
+   "ttl_s": {"default": 300, "max": 3600}
+  },
+  "question": {
+   "description": "A quick question (clarify) is waiting while no app is attached.",
+   "body": "push.question",
+   "category": "app.hervi.question",
+   "interruption_level": "active",
+   "relevance": 0.8,
+   "ttl_s": {"default": 3600, "max": 3600}
+  },
+  "test": {
+   "description": "hermes hervi push test: the admin checks a profile's phones get notifications. No chat (the tag of the empty chat id).",
+   "body": "push.test",
+   "category": "app.hervi.reply",
+   "interruption_level": "active",
+   "relevance": 0.5,
+   "ttl_s": {"default": 600, "max": 600}
+  }
+ },
+ "apns": {
+  "description": "What the relay sends to APNs for a notify request: the kind's fixed template, never any text from the request.",
+  "hosts": {"sandbox": "https://api.sandbox.push.apple.com", "production": "https://api.push.apple.com"},
+  "path": "/3/device/{token}",
+  "headers": {
+   "apns-topic": "{topic}",
+   "apns-push-type": "alert",
+   "apns-priority": "10",
+   "apns-expiration": "{now + ttl_s, unix seconds}",
+   "apns-collapse-id": "{kind}.{tag}",
+   "authorization": "bearer {ES256 provider token}"
+  },
+  "payload": {
+   "aps": {
+    "alert": {"title-loc-key": "push.title", "loc-key": "{kind.body}"},
+    "sound": "default",
+    "mutable-content": 1,
+    "thread-id": "app.hervi.push.{tag}",
+    "category": "{kind.category}",
+    "interruption-level": "{kind.interruption_level}",
+    "relevance-score": "{kind.relevance}"
+   },
+   "h": {"v": 1, "k": "{kind}", "t": "{tag}", "r": "{rid}"}
+  },
+  "gone_reasons": ["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered", "ExpiredToken"],
+  "retry_other_host_reasons": ["BadDeviceToken"]
+ },
+ "relay": {
+  "notify": {
+   "method": "POST",
+   "path": "/v1/notify",
+   "request": {
+    "type": "object",
+    "properties": {
+     "token": {"type": "string", "x-format": "token"},
+     "environment": {"type": "string", "enum": ["sandbox", "production"]},
+     "kind": {"type": "string", "enum": ["reply", "approval", "question", "test"]},
+     "tag": {"type": "string", "x-format": "tag"},
+     "rid": {"type": "string", "x-format": "rid"},
+     "ttl_s": {"type": "integer", "minimum": 0, "maximum": 86400},
+     "pass": {"type": "string", "x-format": "pass"}
+    },
+    "required": ["token", "environment", "kind", "tag", "rid"],
+    "additionalProperties": false
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "status": {"type": "string", "enum": ["sent", "gone", "throttled", "rejected", "failed", "pass_needed"]},
+     "environment": {"type": "string", "enum": ["sandbox", "production"], "description": "Present when the token answered on the other host, or when a valid pass names the other environment: the plugin stores it."}
+    },
+    "required": ["status"],
+    "additionalProperties": false
+   },
+   "http_status": {"sent": 200, "gone": 410, "throttled": 429, "rejected": 400, "failed": 502, "pass_needed": 403}
+  },
+  "health": {
+   "method": "GET",
+   "path": "/v1/health",
+   "response": {
+    "type": "object",
+    "properties": {
+     "ok": {"type": "boolean"},
+     "contract": {"type": "string", "enum": ["hervi.push"]},
+     "schema_version": {"type": "integer", "minimum": 1},
+     "passes": {"type": "string", "enum": ["off", "production", "all"], "description": "Which environments need a pass: none, production only, or every one."}
+    },
+    "required": ["ok", "contract", "schema_version", "passes"],
+    "additionalProperties": false
+   }
+  },
+  "attest_challenge": {
+   "method": "POST",
+   "path": "/v1/attest/challenge",
+   "request": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   },
+   "response": {
+    "type": "object",
+    "properties": {"status": {"type": "string", "enum": ["ok", "rejected", "throttled", "failed"]}, "challenge": {"type": "string", "x-format": "challenge"}},
+    "required": ["status"],
+    "additionalProperties": false
+   }
+  },
+  "attest": {
+   "method": "POST",
+   "path": "/v1/attest",
+   "request": {
+    "type": "object",
+    "properties": {
+     "challenge": {"type": "string", "x-format": "challenge"},
+     "key_id": {"type": "string", "x-format": "key_id"},
+     "attestation": {"type": "string", "x-format": "attestation"},
+     "token": {"type": "string", "x-format": "token"}
+    },
+    "required": ["challenge", "key_id", "attestation", "token"],
+    "additionalProperties": false
+   },
+   "response": {
+    "type": "object",
+    "properties": {"status": {"type": "string", "enum": ["ok", "rejected", "throttled", "failed"]}, "pass": {"type": "string", "x-format": "pass"}},
+    "required": ["status"],
+    "additionalProperties": false
+   }
+  },
+  "renew": {
+   "method": "POST",
+   "path": "/v1/attest/renew",
+   "request": {
+    "type": "object",
+    "properties": {"challenge": {"type": "string", "x-format": "challenge"}, "pass": {"type": "string", "x-format": "pass"}, "assertion": {"type": "string", "x-format": "assertion"}},
+    "required": ["challenge", "pass", "assertion"],
+    "additionalProperties": false
+   },
+   "response": {"x-schema": "relay.attest.response"}
+  },
+  "attest_http_status": {"ok": 200, "rejected": 400, "throttled": 429, "failed": 502}
+ },
+ "routes": {
+  "description": "The plugin's dashboard routes, under /api/plugins/hervi with the app's bearer and ?profile=. A profile without the plugin answers 404 {detail: Plugin not found}. Every id travels in the body, never the path.",
+  "base": "/api/plugins/hervi",
+  "status": {
+   "method": "POST",
+   "path": "/push/status",
+   "request": {
+    "type": "object",
+    "properties": {"device_id": {"type": "string", "x-format": "device_id"}},
+    "required": ["device_id"],
+    "additionalProperties": false
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "schema_version": {"type": "integer", "minimum": 1},
+     "push": {"type": "string", "enum": ["on", "off"], "description": "The household's switch: plugins.entries.hervi.settings.push in this profile."},
+     "registered": {"type": "boolean"},
+     "pass": {"type": "string", "enum": ["ok", "missing", "expired", "refused"], "description": "The device's pass. Only a plugin that supports passes sends it."}
+    },
+    "required": ["schema_version", "push", "registered"],
+    "additionalProperties": false
+   }
+  },
+  "register": {
+   "method": "POST",
+   "path": "/push/register",
+   "request": {
+    "type": "object",
+    "properties": {
+     "device_id": {"type": "string", "x-format": "device_id"},
+     "token": {"type": "string", "x-format": "token"},
+     "environment": {"type": "string", "enum": ["sandbox", "production"]},
+     "key": {"type": "string", "x-format": "key"},
+     "app_version": {"type": "string", "x-format": "app_version"},
+     "pass": {"type": "string", "x-format": "pass"}
+    },
+    "required": ["device_id", "token", "environment", "key", "app_version"],
+    "additionalProperties": false
+   },
+   "response": {"x-schema": "routes.status.response"}
+  },
+  "unregister": {
+   "method": "POST",
+   "path": "/push/unregister",
+   "request": {"x-schema": "routes.status.request"},
+   "response": {"x-schema": "routes.status.response"}
+  },
+  "challenge": {
+   "method": "POST",
+   "path": "/push/challenge",
+   "description": "These three routes answer HTTP 200 with a status: ok, rejected, throttled, failed, off (the household's switch is off or the relay can't be used) or unreachable.",
+   "request": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   },
+   "response": {
+    "type": "object",
+    "properties": {"status": {"type": "string", "enum": ["ok", "rejected", "throttled", "failed", "off", "unreachable"]}, "challenge": {"type": "string", "x-format": "challenge"}},
+    "required": ["status"],
+    "additionalProperties": false
+   }
+  },
+  "attest": {
+   "method": "POST",
+   "path": "/push/attest",
+   "request": {"x-schema": "relay.attest.request"},
+   "response": {
+    "type": "object",
+    "properties": {"status": {"type": "string", "enum": ["ok", "rejected", "throttled", "failed", "off", "unreachable"]}, "pass": {"type": "string", "x-format": "pass"}},
+    "required": ["status"],
+    "additionalProperties": false
+   }
+  },
+  "renew": {"method": "POST", "path": "/push/renew", "request": {"x-schema": "relay.renew.request"}, "response": {"x-schema": "routes.attest.response"}},
+  "errors": {
+   "description": "A request that doesn't fit its schema: 400 {detail: invalid}. Anything else unexpected: 500 {detail: unavailable}.",
+   "invalid": 400,
+   "unavailable": 500
+  }
+ },
+ "examples": [
+  {
+   "name": "reply",
+   "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "reply", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp", "ttl_s": 86400},
+   "now": 1800000000,
+   "apns": {
+    "url": "https://api.push.apple.com/3/device/a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    "headers": {"apns-topic": "me.dbee.hervi", "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": "1800086400", "apns-collapse-id": "reply.Opu5vzecUHN-FdsYTlfoB7"},
+    "payload": {"aps": {"alert": {"title-loc-key": "push.title", "loc-key": "push.reply"}, "sound": "default", "mutable-content": 1, "thread-id": "app.hervi.push.Opu5vzecUHN-FdsYTlfoB7", "category": "app.hervi.reply", "interruption-level": "active", "relevance-score": 0.6}, "h": {"v": 1, "k": "reply", "t": "Opu5vzecUHN-FdsYTlfoB7", "r": "OCP-6sKkUFdHeoBp"}}
+   }
+  },
+  {
+   "name": "approval in the sandbox, ttl defaulted",
+   "notify": {"token": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", "environment": "sandbox", "kind": "approval", "tag": "v4InlomLzN3r7a4SRcQX_P", "rid": "qGfNpFonfItJb1m7"},
+   "now": 1800000000,
+   "apns": {
+    "url": "https://api.sandbox.push.apple.com/3/device/00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+    "headers": {"apns-topic": "me.dbee.hervi", "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": "1800000300", "apns-collapse-id": "approval.v4InlomLzN3r7a4SRcQX_P"},
+    "payload": {"aps": {"alert": {"title-loc-key": "push.title", "loc-key": "push.approval"}, "sound": "default", "mutable-content": 1, "thread-id": "app.hervi.push.v4InlomLzN3r7a4SRcQX_P", "category": "app.hervi.approval", "interruption-level": "time-sensitive", "relevance-score": 1.0}, "h": {"v": 1, "k": "approval", "t": "v4InlomLzN3r7a4SRcQX_P", "r": "qGfNpFonfItJb1m7"}}
+   }
+  },
+  {
+   "name": "question, ttl clamped to the kind's max",
+   "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "question", "tag": "glbyk5GvZUhd79dRq2rW61", "rid": "OCP-6sKkUFdHeoBp", "ttl_s": 86400},
+   "now": 1800000000,
+   "apns": {
+    "url": "https://api.push.apple.com/3/device/a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    "headers": {"apns-topic": "me.dbee.hervi", "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": "1800003600", "apns-collapse-id": "question.glbyk5GvZUhd79dRq2rW61"},
+    "payload": {"aps": {"alert": {"title-loc-key": "push.title", "loc-key": "push.question"}, "sound": "default", "mutable-content": 1, "thread-id": "app.hervi.push.glbyk5GvZUhd79dRq2rW61", "category": "app.hervi.question", "interruption-level": "active", "relevance-score": 0.8}, "h": {"v": 1, "k": "question", "t": "glbyk5GvZUhd79dRq2rW61", "r": "OCP-6sKkUFdHeoBp"}}
+   }
+  },
+  {
+   "name": "test",
+   "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "test", "tag": "JKF7ZnopSLx4EAaCW3a2Hx", "rid": "OCP-6sKkUFdHeoBp", "ttl_s": 0},
+   "now": 1800000000,
+   "apns": {
+    "url": "https://api.push.apple.com/3/device/a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    "headers": {"apns-topic": "me.dbee.hervi", "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": "1800000000", "apns-collapse-id": "test.JKF7ZnopSLx4EAaCW3a2Hx"},
+    "payload": {"aps": {"alert": {"title-loc-key": "push.title", "loc-key": "push.test"}, "sound": "default", "mutable-content": 1, "thread-id": "app.hervi.push.JKF7ZnopSLx4EAaCW3a2Hx", "category": "app.hervi.reply", "interruption-level": "active", "relevance-score": 0.5}, "h": {"v": 1, "k": "test", "t": "JKF7ZnopSLx4EAaCW3a2Hx", "r": "OCP-6sKkUFdHeoBp"}}
+   }
+  },
+  {
+   "name": "reply with a pass",
+   "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "reply", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp", "ttl_s": 86400, "pass": "ARfOlgIBa0nSAGw3IAB5F15w6yI2h2sMADvlgpRpDA42tEwJR66A9ZnqnQOYMwTExkvT_HKAfxwsjL2aIV2ClhUpHOBl613PgKVwyMO7G15GkHCIZHAl0mKJobwz1HXw2bi-_xW2gnw5h6Hvh_AZoqAvEAtsKLQSx_6-d5aP1KcFNsDHxwCAyE6W7KfUP1k"},
+   "now": 1800000000,
+   "apns": {
+    "url": "https://api.push.apple.com/3/device/a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    "headers": {"apns-topic": "me.dbee.hervi", "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": "1800086400", "apns-collapse-id": "reply.Opu5vzecUHN-FdsYTlfoB7"},
+    "payload": {"aps": {"alert": {"title-loc-key": "push.title", "loc-key": "push.reply"}, "sound": "default", "mutable-content": 1, "thread-id": "app.hervi.push.Opu5vzecUHN-FdsYTlfoB7", "category": "app.hervi.reply", "interruption-level": "active", "relevance-score": 0.6}, "h": {"v": 1, "k": "reply", "t": "Opu5vzecUHN-FdsYTlfoB7", "r": "OCP-6sKkUFdHeoBp"}}
+   }
+  }
+ ],
+ "rejected_examples": [
+  {"name": "extra text", "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "reply", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp", "body": "Dinner is at 7"}},
+  {"name": "unknown kind", "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "alert", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp"}},
+  {"name": "uppercase token", "notify": {"token": "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90", "environment": "production", "kind": "reply", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp"}},
+  {"name": "short tag", "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "reply", "tag": "Opu5vzec", "rid": "OCP-6sKkUFdHeoBp"}},
+  {"name": "ttl over a day", "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "reply", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp", "ttl_s": 86401}},
+  {"name": "unknown environment", "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "development", "kind": "reply", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp"}},
+  {"name": "pass of the wrong length", "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "reply", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp", "ttl_s": 86400, "pass": "ARfOlgIBa0nSAGw3IAB5F15w6yI2h2sMADvlgpRpDA42tEwJR66A9ZnqnQOYMwTExkvT_HKAfxwsjL2aIV2ClhUpHOBl613PgKVwyMO7G15GkHCIZHAl0mKJobwz1HXw2bi-_xW2gnw5h6Hvh_AZoqAvEAtsKLQSx_6-d5aP1KcFNsDHxwCAyE6W7KfUP1"}},
+  {"name": "pass with text outside its alphabet", "notify": {"token": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "environment": "production", "kind": "reply", "tag": "Opu5vzecUHN-FdsYTlfoB7", "rid": "OCP-6sKkUFdHeoBp", "ttl_s": 86400, "pass": "ARfOlgIBa0nSAGw3IAB5F15w6yI2h2sMADvlgpRpDA42tEwJR66A9ZnqnQOYMwTExkvT_HKAfxwsjL2aIV2ClhUpHOBl613PgKVwyMO7G15GkHCIZHAl0mKJobwz1HXw2bi-_xW2gnw5h6Hvh_AZoqAvEAtsKLQSx_6-d5aP1KcFNsDHxwCAyE6W7KfUP1+"}}
+ ]
+}

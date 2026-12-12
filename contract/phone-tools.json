@@ -1,0 +1,2794 @@
+{
+  "contract": "hervi.phone-tools",
+  "schema_version": 1,
+  "method": "hervi.phone_tool",
+  "toolset": "hervi_phone",
+  "timeout_s": 300,
+  "limits": {
+    "min_timeout_s": 10,
+    "write_guard_s": 3,
+    "max_answer_bytes": 32768,
+    "max_list_items": 50
+  },
+  "formats": {
+    "day": {
+      "description": "today, tomorrow or a calendar date YYYY-MM-DD, resolved in the phone's own time zone.",
+      "pattern": "^(today|tomorrow|[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))$"
+    },
+    "time": {
+      "description": "A time of day HH:MM on a 24-hour clock, 00:00 to 23:59, in the phone's local time.",
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "date": {
+      "description": "A calendar date YYYY-MM-DD in the phone's local time.",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+    },
+    "local_datetime": {
+      "description": "A local date and time YYYY-MM-DDTHH:MM in the phone's time zone, with no offset.",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "date_or_local_datetime": {
+      "description": "YYYY-MM-DD for a whole day (an all-day event, a reminder due on a day), else YYYY-MM-DDTHH:MM.",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9])?$"
+    },
+    "utc_offset": {
+      "description": "The phone's offset from UTC at phone.now, +HH:MM or -HH:MM.",
+      "pattern": "^[+-](0[0-9]|1[0-4]):[0-5][0-9]$"
+    },
+    "time_zone": {
+      "description": "An IANA time zone identifier such as America/New_York.",
+      "pattern": "^[A-Za-z][A-Za-z0-9_+./-]{0,63}$"
+    }
+  },
+  "request_params": {
+    "description": "The params of the hervi.phone_tool server request. Hermes's server_requests.send adds session_id.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schema", "call_id", "tool", "arguments", "timeout_s", "expires_at"],
+    "properties": {
+      "session_id": {"type": "string", "maxLength": 64, "description": "The runtime session id, added by Hermes."},
+      "schema": {"type": "integer", "minimum": 1, "description": "The contract version the plugin speaks (schema_version)."},
+      "call_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "A fresh id for this call; the answer repeats it."},
+      "tool": {"type": "string", "minLength": 1, "maxLength": 64, "description": "One of the tools below; a phone that doesn't know it answers unsupported_tool."},
+      "arguments": {"type": "object", "x-schema": "tool.arguments", "description": "The tool's arguments, already checked by the plugin."},
+      "timeout_s": {"type": "integer", "minimum": 1, "maximum": 300, "description": "How long the plugin waits for an answer."},
+      "expires_at": {"type": "number", "minimum": 0, "description": "When the plugin stops waiting, in Unix seconds on the home computer's clock."}
+    }
+  },
+  "answer": {
+    "description": "The result object of request.answer {id, result}. Never a JSON-RPC error: an error reply settles the request as unanswered.",
+    "statuses": {
+      "ok": "The person tapped Allow and the phone did it; result is the tool's result.",
+      "declined": "The person tapped Not now. Nothing was done.",
+      "failed": "Nothing was done; reason says why."
+    },
+    "failure_reasons": {
+      "permission_denied": "Access named by permission is off: the iOS setting for reminders, calendar or location, or one of the phone's own Hervi switches (phone_tools, health, health_area).",
+      "permission_restricted": "iOS restricts the access named by permission (Screen Time or device management); the person can't turn it on.",
+      "not_found": "Nothing matched: a reminder title or id, a list or calendar name, or a place.",
+      "ambiguous": "Several things matched; candidates lists them.",
+      "unavailable": "The phone couldn't do it right now (no location fix, Apple Weather unreachable, no list to add to).",
+      "invalid_arguments": "The arguments failed the phone's own checks (a date that doesn't exist); detail says which.",
+      "unsupported_tool": "This app build doesn't know the tool; detail is its name.",
+      "app_update_needed": "The request's schema is newer than this app build.",
+      "too_late": "Allow came within write_guard_s of the deadline, or the deadline passed during an iOS permission prompt."
+    },
+    "permissions": {
+      "reminders": "iOS Reminders access",
+      "calendar": "iOS Calendars access",
+      "location": "iOS Location Services for Hervi (also what weather for here needs)",
+      "phone_tools": "The phone's own switch in Hervi's Settings that lets the assistant ask at all",
+      "health": "The phone's own Apple Health switch in Hervi's Settings",
+      "health_area": "The phone's own switch in Hervi's Settings for this kind of Health data (cycle tracking, moods, medications, symptoms or alcohol)"
+    },
+    "schemas": {
+      "ok": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "schema", "call_id", "result", "phone"],
+        "properties": {
+          "status": {"type": "string", "enum": ["ok"]},
+          "schema": {"type": "integer", "minimum": 1},
+          "call_id": {"type": "string", "minLength": 1, "maxLength": 64},
+          "result": {"type": "object", "x-schema": "tool.result"},
+          "phone": {"x-shape": "phone_context"}
+        }
+      },
+      "declined": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "schema", "call_id"],
+        "properties": {
+          "status": {"type": "string", "enum": ["declined"]},
+          "schema": {"type": "integer", "minimum": 1},
+          "call_id": {"type": "string", "minLength": 1, "maxLength": 64}
+        }
+      },
+      "failed": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "schema", "reason"],
+        "properties": {
+          "status": {"type": "string", "enum": ["failed"]},
+          "schema": {"type": "integer", "minimum": 1},
+          "call_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Always sent, except when refusing a request that had none."},
+          "reason": {"type": "string", "enum": ["permission_denied", "permission_restricted", "not_found", "ambiguous", "unavailable", "invalid_arguments", "unsupported_tool", "app_update_needed", "too_late"]},
+          "permission": {"type": "string", "enum": ["reminders", "calendar", "location", "phone_tools", "health", "health_area"], "description": "With permission_denied and permission_restricted only."},
+          "candidates": {"type": "array", "maxItems": 10, "items": {"x-shape": "candidate"}, "description": "With ambiguous only."},
+          "detail": {"type": "string", "maxLength": 200, "description": "Short and plain, never personal data."}
+        }
+      }
+    }
+  },
+  "model_results": {
+    "description": "What the plugin's tool handler returns to the model, as JSON text. Messages are fixed; extra keys carry the specifics.",
+    "ok": "{\"ok\": true, ...the phone's result keys, \"phone\": the answer's phone}",
+    "error_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "error", "message"],
+      "properties": {
+        "ok": {"type": "boolean", "enum": [false]},
+        "error": {"type": "string", "maxLength": 40},
+        "message": {"type": "string", "maxLength": 400},
+        "permission": {"type": "string", "enum": ["reminders", "calendar", "location"]},
+        "candidates": {"type": "array", "maxItems": 10, "items": {"x-shape": "candidate"}},
+        "detail": {"type": "string", "maxLength": 200}
+      }
+    },
+    "errors": {
+      "declined": {
+        "from": ["phone:declined"],
+        "keys": [],
+        "message": "The person tapped Not now on their phone. Nothing was done. Don't ask again unless they bring it up."
+      },
+      "no_answer": {
+        "from": ["plugin:timeout"],
+        "keys": [],
+        "message": "Nobody answered on the phone in time. Nothing was done. You can offer to try again."
+      },
+      "not_delivered": {
+        "from": ["plugin:settled_early"],
+        "keys": [],
+        "message": "The Hervi app didn't take the request. It may be closed or need an update, or another app has this chat open. Nothing was done."
+      },
+      "not_available": {
+        "from": ["plugin:not_a_hervi_chat"],
+        "keys": [],
+        "message": "Phone tools work only in chats from the Hervi iPhone app. Nothing was done."
+      },
+      "phone_tools_off": {
+        "from": ["phone:failed:permission_denied:phone_tools"],
+        "keys": [],
+        "message": "The person has turned off phone requests in the Hervi app's Settings. Nothing was done. Don't ask again unless they bring it up."
+      },
+      "health_off": {
+        "from": ["phone:failed:permission_denied:health"],
+        "keys": [],
+        "message": "The person hasn't turned on Apple Health in the Hervi app's Settings. Nothing was read. Don't ask again unless they bring it up; they can turn it on in Hervi's Settings, under Phone tools."
+      },
+      "health_area_off": {
+        "from": ["phone:failed:permission_denied:health_area"],
+        "keys": [],
+        "message": "The person keeps this kind of Health data private in the Hervi app's Settings. Nothing was read. Don't ask again unless they bring it up."
+      },
+      "health_not_offered": {
+        "from": ["plugin:health_off"],
+        "keys": [],
+        "message": "Apple Health isn't turned on for this profile on the home computer. Nothing was read. Whoever set up Hervi can turn it on."
+      },
+      "permission_off": {
+        "from": ["phone:failed:permission_denied"],
+        "keys": ["permission"],
+        "message": "Hervi isn't allowed to use this on the iPhone (see permission). Nothing was done. The person can turn it on in the iPhone's Settings app, under Hervi."
+      },
+      "permission_restricted": {
+        "from": ["phone:failed:permission_restricted"],
+        "keys": ["permission"],
+        "message": "This iPhone restricts that access (see permission), for example through Screen Time. Nothing was done, and the person may not be able to change it."
+      },
+      "not_found": {
+        "from": ["phone:failed:not_found"],
+        "keys": ["detail"],
+        "message": "The phone found nothing that matches. Nothing was done."
+      },
+      "ambiguous": {
+        "from": ["phone:failed:ambiguous"],
+        "keys": ["candidates"],
+        "message": "Several things match (see candidates). Nothing was done. Ask the person which one, then call again with its id, or with a more specific place."
+      },
+      "unavailable": {
+        "from": ["phone:failed:unavailable", "plugin:malformed_answer"],
+        "keys": ["detail"],
+        "message": "The phone couldn't do that right now. Nothing was done. You can offer to try again later."
+      },
+      "invalid_arguments": {
+        "from": ["plugin:invalid_arguments", "phone:failed:invalid_arguments"],
+        "keys": ["detail"],
+        "message": "The request wasn't valid (see detail). Nothing was done. Fix it and call again."
+      },
+      "app_update_needed": {
+        "from": ["phone:failed:app_update_needed", "phone:failed:unsupported_tool"],
+        "keys": [],
+        "message": "The Hervi app on this iPhone needs an update for this. Nothing was done."
+      },
+      "too_late": {
+        "from": ["phone:failed:too_late"],
+        "keys": [],
+        "message": "The request was about to time out when the person answered, so the phone didn't do it. Nothing was done. You can offer to try again."
+      },
+      "internal": {
+        "from": ["plugin:exception"],
+        "keys": [],
+        "message": "Something went wrong in the Hervi plugin on the home computer. Nothing was done."
+      }
+    }
+  },
+  "shapes": {
+    "phone_context": {
+      "description": "The phone's clock when it answered. The model should trust it over its own.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["now", "time_zone", "utc_offset"],
+      "properties": {
+        "now": {"type": "string", "x-format": "local_datetime"},
+        "time_zone": {"type": "string", "x-format": "time_zone", "maxLength": 64},
+        "utc_offset": {"type": "string", "x-format": "utc_offset"}
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label"],
+      "properties": {
+        "id": {"type": "string", "maxLength": 200, "description": "Pass it back as the tool's id argument, where the tool has one."},
+        "label": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Plain words that tell the candidates apart."}
+      }
+    },
+    "reminder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "list", "completed"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 200},
+        "title": {"type": "string", "maxLength": 200},
+        "due": {"type": "string", "x-format": "date_or_local_datetime", "description": "Absent when the reminder has no due date."},
+        "list": {"type": "string", "maxLength": 100},
+        "completed": {"type": "boolean"},
+        "priority": {"type": "string", "enum": ["low", "medium", "high"], "description": "Absent when none."}
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "start", "end", "all_day", "calendar"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 200},
+        "title": {"type": "string", "maxLength": 200},
+        "start": {"type": "string", "x-format": "date_or_local_datetime"},
+        "end": {"type": "string", "x-format": "date_or_local_datetime", "description": "For an all-day event, its last day (inclusive)."},
+        "all_day": {"type": "boolean"},
+        "location": {"type": "string", "maxLength": 200},
+        "calendar": {"type": "string", "maxLength": 100}
+      }
+    },
+    "place": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 100, "description": "The town or city (the locality), or the place's own name."},
+        "region": {"type": "string", "maxLength": 100},
+        "country": {"type": "string", "maxLength": 100},
+        "country_code": {"type": "string", "maxLength": 3, "description": "ISO 3166-1 alpha-2."}
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "hervi_reminders_add",
+      "family": "reminders",
+      "copy_key": "reminders.add",
+      "writes": true,
+      "description": "Add a reminder to the Reminders app on the person's iPhone; iOS alerts them when it's due. Their phone asks them first. day: today, tomorrow or YYYY-MM-DD; time: HH:MM (24 h); both in the phone's local time. A time without a day means today.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {"type": "string", "minLength": 1, "maxLength": 200, "description": "What to be reminded of, in the person's words."},
+          "day": {"type": "string", "maxLength": 10, "x-format": "day", "description": "The day it's due: today, tomorrow or YYYY-MM-DD."},
+          "time": {"type": "string", "maxLength": 5, "x-format": "time", "description": "The time it's due, HH:MM (24 h)."},
+          "list": {"type": "string", "minLength": 1, "maxLength": 100, "description": "A Reminders list by name. Leave out for the default list."},
+          "notes": {"type": "string", "maxLength": 1000, "description": "Extra notes on the reminder."},
+          "priority": {"type": "string", "enum": ["none", "low", "medium", "high"], "x-default": "none", "description": "Default none."}
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reminder"],
+        "properties": {
+          "reminder": {"x-shape": "reminder"}
+        }
+      },
+      "examples": [
+        {
+          "name": "added",
+          "arguments": {"title": "Call Grandma", "day": "today", "time": "16:15"},
+          "answer": {
+            "status": "ok", "schema": 1, "call_id": "3f1c2a9b7e5d4c8a9b0e1f2a3b4c5d6e",
+            "result": {"reminder": {"id": "6A1E5B0C-3D2F-4E8A-9B7C-1D2E3F4A5B6C", "title": "Call Grandma", "due": "2026-11-11T16:15", "list": "Reminders", "completed": false}},
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "reminder": {"id": "6A1E5B0C-3D2F-4E8A-9B7C-1D2E3F4A5B6C", "title": "Call Grandma", "due": "2026-11-11T16:15", "list": "Reminders", "completed": false},
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        },
+        {
+          "name": "declined",
+          "arguments": {"title": "Buy milk", "list": "Groceries", "priority": "high"},
+          "answer": {"status": "declined", "schema": 1, "call_id": "a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5"},
+          "model_result": {"ok": false, "error": "declined", "message": "The person tapped Not now on their phone. Nothing was done. Don't ask again unless they bring it up."}
+        },
+        {
+          "name": "phone tools switched off",
+          "arguments": {"title": "Water the plants", "day": "tomorrow"},
+          "answer": {"status": "failed", "schema": 1, "call_id": "b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6", "reason": "permission_denied", "permission": "phone_tools"},
+          "model_result": {"ok": false, "error": "phone_tools_off", "message": "The person has turned off phone requests in the Hervi app's Settings. Nothing was done. Don't ask again unless they bring it up."}
+        }
+      ]
+    },
+    {
+      "name": "hervi_reminders_list",
+      "family": "reminders",
+      "copy_key": "reminders.list",
+      "writes": false,
+      "description": "Read reminders from the Reminders app on the person's iPhone: titles, due times and lists. Their phone asks them first. By default, open reminders from every list; due_by keeps only those due on or before that day.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "list": {"type": "string", "minLength": 1, "maxLength": 100, "description": "Only this Reminders list, by name."},
+          "include_completed": {"type": "boolean", "x-default": false, "description": "Also list completed reminders. Default false."},
+          "due_by": {"type": "string", "maxLength": 10, "x-format": "day", "description": "Only reminders due on or before this day: today, tomorrow or YYYY-MM-DD."},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 50, "x-default": 20, "description": "At most this many reminders. Default 20."}
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reminders", "lists", "truncated"],
+        "properties": {
+          "reminders": {"type": "array", "maxItems": 50, "items": {"x-shape": "reminder"}},
+          "lists": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 100}, "description": "The names of every Reminders list."},
+          "truncated": {"type": "boolean", "description": "More reminders matched than were sent."}
+        }
+      },
+      "examples": [
+        {
+          "name": "listed",
+          "arguments": {"due_by": "today"},
+          "answer": {
+            "status": "ok", "schema": 1, "call_id": "c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7",
+            "result": {
+              "reminders": [
+                {"id": "6A1E5B0C-3D2F-4E8A-9B7C-1D2E3F4A5B6C", "title": "Call Grandma", "due": "2026-11-11T16:15", "list": "Reminders", "completed": false},
+                {"id": "0F9E8D7C-6B5A-4F3E-8D2C-1B0A9F8E7D6C", "title": "Pay the water bill", "due": "2026-11-11", "list": "Home", "completed": false, "priority": "high"}
+              ],
+              "lists": ["Reminders", "Home", "Groceries"],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "reminders": [
+              {"id": "6A1E5B0C-3D2F-4E8A-9B7C-1D2E3F4A5B6C", "title": "Call Grandma", "due": "2026-11-11T16:15", "list": "Reminders", "completed": false},
+              {"id": "0F9E8D7C-6B5A-4F3E-8D2C-1B0A9F8E7D6C", "title": "Pay the water bill", "due": "2026-11-11", "list": "Home", "completed": false, "priority": "high"}
+            ],
+            "lists": ["Reminders", "Home", "Groceries"],
+            "truncated": false,
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        },
+        {
+          "name": "reminders access off",
+          "arguments": {},
+          "answer": {"status": "failed", "schema": 1, "call_id": "d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8", "reason": "permission_denied", "permission": "reminders"},
+          "model_result": {"ok": false, "error": "permission_off", "permission": "reminders", "message": "Hervi isn't allowed to use this on the iPhone (see permission). Nothing was done. The person can turn it on in the iPhone's Settings app, under Hervi."}
+        }
+      ]
+    },
+    {
+      "name": "hervi_reminders_complete",
+      "family": "reminders",
+      "copy_key": "reminders.complete",
+      "writes": true,
+      "description": "Mark one open reminder as done in the Reminders app on the person's iPhone. Their phone asks them first. Give its title; if several match, the result lists them, and you call again with the right one's id.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {"type": "string", "minLength": 1, "maxLength": 200, "description": "The reminder's title."},
+          "id": {"type": "string", "minLength": 1, "maxLength": 200, "description": "The reminder's id from an earlier result, to pick one of several with the same title."}
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reminder"],
+        "properties": {
+          "reminder": {"x-shape": "reminder"}
+        }
+      },
+      "examples": [
+        {
+          "name": "completed",
+          "arguments": {"title": "Call Grandma"},
+          "answer": {
+            "status": "ok", "schema": 1, "call_id": "e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9",
+            "result": {"reminder": {"id": "6A1E5B0C-3D2F-4E8A-9B7C-1D2E3F4A5B6C", "title": "Call Grandma", "due": "2026-11-11T16:15", "list": "Reminders", "completed": true}},
+            "phone": {"now": "2026-11-11T17:40", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "reminder": {"id": "6A1E5B0C-3D2F-4E8A-9B7C-1D2E3F4A5B6C", "title": "Call Grandma", "due": "2026-11-11T16:15", "list": "Reminders", "completed": true},
+            "phone": {"now": "2026-11-11T17:40", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        },
+        {
+          "name": "ambiguous",
+          "arguments": {"title": "Call the dentist"},
+          "answer": {
+            "status": "failed", "schema": 1, "call_id": "f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0", "reason": "ambiguous",
+            "candidates": [
+              {"id": "1C2D3E4F-5A6B-4C7D-8E9F-0A1B2C3D4E5F", "label": "Call the dentist (Home, due Nov 12)"},
+              {"id": "2D3E4F5A-6B7C-4D8E-9F0A-1B2C3D4E5F6A", "label": "Call the dentist (Work, no due date)"}
+            ]
+          },
+          "model_result": {
+            "ok": false, "error": "ambiguous",
+            "message": "Several things match (see candidates). Nothing was done. Ask the person which one, then call again with its id, or with a more specific place.",
+            "candidates": [
+              {"id": "1C2D3E4F-5A6B-4C7D-8E9F-0A1B2C3D4E5F", "label": "Call the dentist (Home, due Nov 12)"},
+              {"id": "2D3E4F5A-6B7C-4D8E-9F0A-1B2C3D4E5F6A", "label": "Call the dentist (Work, no due date)"}
+            ]
+          }
+        },
+        {
+          "name": "not found",
+          "arguments": {"title": "Feed the fish"},
+          "answer": {"status": "failed", "schema": 1, "call_id": "a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1", "reason": "not_found", "detail": "No open reminder has that title."},
+          "model_result": {"ok": false, "error": "not_found", "message": "The phone found nothing that matches. Nothing was done.", "detail": "No open reminder has that title."}
+        }
+      ]
+    },
+    {
+      "name": "hervi_calendar_list",
+      "family": "calendar",
+      "copy_key": "calendar.list",
+      "writes": false,
+      "description": "Read events from the calendars on the person's iPhone for a run of days. Their phone asks them first. start_day: today, tomorrow or YYYY-MM-DD in the phone's local time; days counts from it (1 means that day only).",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "start_day": {"type": "string", "maxLength": 10, "x-format": "day", "x-default": "today", "description": "The first day: today, tomorrow or YYYY-MM-DD. Default today."},
+          "days": {"type": "integer", "minimum": 1, "maximum": 31, "x-default": 7, "description": "How many days, from start_day. Default 7."},
+          "calendar": {"type": "string", "minLength": 1, "maxLength": 100, "description": "Only this calendar, by name."},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 50, "x-default": 25, "description": "At most this many events. Default 25."}
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["events", "calendars", "truncated"],
+        "properties": {
+          "events": {"type": "array", "maxItems": 50, "items": {"x-shape": "event"}},
+          "calendars": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 100}, "description": "The names of every calendar it looked in."},
+          "truncated": {"type": "boolean", "description": "More events matched than were sent."}
+        }
+      },
+      "examples": [
+        {
+          "name": "listed",
+          "arguments": {"start_day": "today", "days": 3},
+          "answer": {
+            "status": "ok", "schema": 1, "call_id": "b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2",
+            "result": {
+              "events": [
+                {"id": "7B8C9D0E-1F2A-4B3C-9D4E-5F6A7B8C9D0E:2026-11-12", "title": "Dentist", "start": "2026-11-12T14:00", "end": "2026-11-12T15:00", "all_day": false, "location": "Main Street Dental", "calendar": "Home"},
+                {"id": "8C9D0E1F-2A3B-4C4D-8E5F-6A7B8C9D0E1F", "title": "Sam's birthday", "start": "2026-11-13", "end": "2026-11-13", "all_day": true, "calendar": "Family"}
+              ],
+              "calendars": ["Home", "Family", "Work"],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "events": [
+              {"id": "7B8C9D0E-1F2A-4B3C-9D4E-5F6A7B8C9D0E:2026-11-12", "title": "Dentist", "start": "2026-11-12T14:00", "end": "2026-11-12T15:00", "all_day": false, "location": "Main Street Dental", "calendar": "Home"},
+              {"id": "8C9D0E1F-2A3B-4C4D-8E5F-6A7B8C9D0E1F", "title": "Sam's birthday", "start": "2026-11-13", "end": "2026-11-13", "all_day": true, "calendar": "Family"}
+            ],
+            "calendars": ["Home", "Family", "Work"],
+            "truncated": false,
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_calendar_add",
+      "family": "calendar",
+      "copy_key": "calendar.add",
+      "writes": true,
+      "description": "Add an event to a calendar on the person's iPhone. Their phone asks them first. day: today, tomorrow or YYYY-MM-DD; start_time: HH:MM (24 h); both in the phone's local time. Without start_time it's an all-day event.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "day"],
+        "properties": {
+          "title": {"type": "string", "minLength": 1, "maxLength": 200, "description": "The event's name."},
+          "day": {"type": "string", "maxLength": 10, "x-format": "day", "description": "The day: today, tomorrow or YYYY-MM-DD."},
+          "start_time": {"type": "string", "maxLength": 5, "x-format": "time", "description": "When it starts, HH:MM (24 h). Leave out for an all-day event."},
+          "duration_minutes": {"type": "integer", "minimum": 5, "maximum": 1440, "x-default": 60, "description": "How long it lasts, with start_time. Default 60."},
+          "location": {"type": "string", "maxLength": 200, "description": "Where it is, in plain words."},
+          "notes": {"type": "string", "maxLength": 1000, "description": "Extra notes on the event."},
+          "calendar": {"type": "string", "minLength": 1, "maxLength": 100, "description": "A calendar by name. Leave out for the default calendar."}
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event"],
+        "properties": {
+          "event": {"x-shape": "event"}
+        }
+      },
+      "examples": [
+        {
+          "name": "added",
+          "arguments": {"title": "Dentist", "day": "2026-11-13", "start_time": "14:00", "duration_minutes": 45, "location": "Main Street Dental"},
+          "answer": {
+            "status": "ok", "schema": 1, "call_id": "c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3",
+            "result": {"event": {"id": "9D0E1F2A-3B4C-4D5E-8F6A-7B8C9D0E1F2A", "title": "Dentist", "start": "2026-11-13T14:00", "end": "2026-11-13T14:45", "all_day": false, "location": "Main Street Dental", "calendar": "Home"}},
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "event": {"id": "9D0E1F2A-3B4C-4D5E-8F6A-7B8C9D0E1F2A", "title": "Dentist", "start": "2026-11-13T14:00", "end": "2026-11-13T14:45", "all_day": false, "location": "Main Street Dental", "calendar": "Home"},
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        },
+        {
+          "name": "calendar access restricted",
+          "arguments": {"title": "Book club", "day": "tomorrow"},
+          "answer": {"status": "failed", "schema": 1, "call_id": "d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4", "reason": "permission_restricted", "permission": "calendar"},
+          "model_result": {"ok": false, "error": "permission_restricted", "permission": "calendar", "message": "This iPhone restricts that access (see permission), for example through Screen Time. Nothing was done, and the person may not be able to change it."}
+        }
+      ]
+    },
+    {
+      "name": "hervi_weather_get",
+      "family": "weather",
+      "copy_key": "weather.get",
+      "writes": false,
+      "description": "Get the current weather and a daily forecast from Apple Weather, through the person's iPhone, for where the phone is or for a named place. Their phone asks them first. Leave place out for where they are.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {"type": "string", "minLength": 1, "maxLength": 100, "description": "A town, city or address, such as Paris, France. Leave out for where the phone is."},
+          "days": {"type": "integer", "minimum": 1, "maximum": 10, "x-default": 3, "description": "Days of forecast, from today. Default 3."}
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["place", "current", "daily", "units", "attribution"],
+        "properties": {
+          "place": {"x-shape": "place"},
+          "current": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["condition", "temperature", "feels_like", "humidity", "wind"],
+            "properties": {
+              "condition": {"type": "string", "maxLength": 60, "description": "In plain words, such as Partly cloudy."},
+              "temperature": {"type": "number"},
+              "feels_like": {"type": "number"},
+              "humidity": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Percent."},
+              "wind": {"type": "number", "minimum": 0, "description": "Wind speed, in units.wind."},
+              "uv_index": {"type": "integer", "minimum": 0, "maximum": 20}
+            }
+          },
+          "daily": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["date", "condition", "high", "low", "precipitation_chance"],
+              "properties": {
+                "date": {"type": "string", "x-format": "date"},
+                "condition": {"type": "string", "maxLength": 60},
+                "high": {"type": "number"},
+                "low": {"type": "number"},
+                "precipitation_chance": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Percent."}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["temperature", "wind"],
+            "properties": {
+              "temperature": {"type": "string", "enum": ["F", "C"]},
+              "wind": {"type": "string", "enum": ["mph", "km/h"]}
+            }
+          },
+          "attribution": {"type": "string", "enum": ["Apple Weather"], "description": "Say the weather comes from Apple Weather when it helps."}
+        }
+      },
+      "examples": [
+        {
+          "name": "here",
+          "arguments": {"days": 2},
+          "answer": {
+            "status": "ok", "schema": 1, "call_id": "e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5",
+            "result": {
+              "place": {"name": "Cupertino", "region": "California", "country": "United States", "country_code": "US"},
+              "current": {"condition": "Partly cloudy", "temperature": 64, "feels_like": 63, "humidity": 58, "wind": 7, "uv_index": 3},
+              "daily": [
+                {"date": "2026-11-11", "condition": "Partly cloudy", "high": 67, "low": 49, "precipitation_chance": 10},
+                {"date": "2026-11-12", "condition": "Rain", "high": 60, "low": 50, "precipitation_chance": 80}
+              ],
+              "units": {"temperature": "F", "wind": "mph"},
+              "attribution": "Apple Weather"
+            },
+            "phone": {"now": "2026-11-11T11:02", "time_zone": "America/Los_Angeles", "utc_offset": "-08:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "place": {"name": "Cupertino", "region": "California", "country": "United States", "country_code": "US"},
+            "current": {"condition": "Partly cloudy", "temperature": 64, "feels_like": 63, "humidity": 58, "wind": 7, "uv_index": 3},
+            "daily": [
+              {"date": "2026-11-11", "condition": "Partly cloudy", "high": 67, "low": 49, "precipitation_chance": 10},
+              {"date": "2026-11-12", "condition": "Rain", "high": 60, "low": 50, "precipitation_chance": 80}
+            ],
+            "units": {"temperature": "F", "wind": "mph"},
+            "attribution": "Apple Weather",
+            "phone": {"now": "2026-11-11T11:02", "time_zone": "America/Los_Angeles", "utc_offset": "-08:00"}
+          }
+        },
+        {
+          "name": "place not found",
+          "arguments": {"place": "Atlantis"},
+          "answer": {"status": "failed", "schema": 1, "call_id": "f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6", "reason": "not_found", "detail": "No place by that name."},
+          "model_result": {"ok": false, "error": "not_found", "message": "The phone found nothing that matches. Nothing was done.", "detail": "No place by that name."}
+        }
+      ]
+    },
+    {
+      "name": "hervi_location_get",
+      "family": "location",
+      "copy_key": "location.get",
+      "writes": false,
+      "description": "Find roughly where the person's iPhone is: the town, region and country, never an exact spot. Their phone asks them first.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["place", "approximate"],
+        "properties": {
+          "place": {"x-shape": "place"},
+          "approximate": {"type": "boolean", "enum": [true], "description": "Always true: the phone shares the town, never coordinates."}
+        }
+      },
+      "examples": [
+        {
+          "name": "found",
+          "arguments": {},
+          "answer": {
+            "status": "ok", "schema": 1, "call_id": "a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7",
+            "result": {"place": {"name": "Brooklyn", "region": "New York", "country": "United States", "country_code": "US"}, "approximate": true},
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "place": {"name": "Brooklyn", "region": "New York", "country": "United States", "country_code": "US"},
+            "approximate": true,
+            "phone": {"now": "2026-11-11T14:02", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        },
+        {
+          "name": "no location fix",
+          "arguments": {},
+          "answer": {"status": "failed", "schema": 1, "call_id": "b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8", "reason": "unavailable", "detail": "The phone couldn't find where it is."},
+          "model_result": {"ok": false, "error": "unavailable", "message": "The phone couldn't do that right now. Nothing was done. You can offer to try again later.", "detail": "The phone couldn't find where it is."}
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_activity",
+      "family": "health",
+      "copy_key": "health.activity",
+      "writes": false,
+      "sensitive": false,
+      "description": "Read your activity (steps, distance, energy, exercise, stand time) from Apple Health on the person's iPhone. Their phone asks them first. Counts back from end_day by day, week or month; the last period ends on end_day. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "x-default": 7,
+            "description": "How many days, weeks or months to read, 1 to 31. Default 7."
+          },
+          "by": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "x-default": "day",
+            "description": "The size of each period. Default day."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["by", "periods", "units", "empty", "truncated"],
+        "properties": {
+          "by": {"type": "string", "enum": ["day", "week", "month"]},
+          "periods": {
+            "type": "array",
+            "maxItems": 31,
+            "description": "Oldest first. Week and month values are totals, or averages for rates and levels (per night for sleep).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"type": "string", "x-format": "date"},
+                "end": {"type": "string", "x-format": "date"},
+                "steps": {"type": "number"},
+                "distance": {"type": "number"},
+                "flights": {"type": "number"},
+                "active_energy": {"type": "number"},
+                "exercise_min": {"type": "number"},
+                "stand_hours": {"type": "number"},
+                "wheelchair_pushes": {"type": "number"}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The unit of each value present, in the person's own units.",
+            "properties": {
+              "steps": {"type": "string", "maxLength": 16},
+              "distance": {"type": "string", "maxLength": 16},
+              "flights": {"type": "string", "maxLength": 16},
+              "active_energy": {"type": "string", "maxLength": 16},
+              "exercise_min": {"type": "string", "maxLength": 16},
+              "stand_hours": {"type": "string", "maxLength": 16},
+              "wheelchair_pushes": {"type": "string", "maxLength": 16}
+            }
+          },
+          "empty": {
+            "type": "array",
+            "maxItems": 7,
+            "description": "Kinds of data with nothing recorded (or no access) in any period: not zero.",
+            "items": {
+              "type": "string",
+              "enum": ["steps", "distance", "flights", "active_energy", "exercise_min", "stand_hours", "wheelchair_pushes"]
+            }
+          },
+          "truncated": {"type": "boolean", "description": "True when older periods were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "two days",
+          "arguments": {"count": 2},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "result": {
+              "by": "day",
+              "periods": [
+                {
+                  "start": "2026-11-15",
+                  "end": "2026-11-15",
+                  "steps": 8123,
+                  "distance": 6.12,
+                  "flights": 9,
+                  "active_energy": 512,
+                  "exercise_min": 41,
+                  "stand_hours": 11
+                },
+                {
+                  "start": "2026-11-16",
+                  "end": "2026-11-16",
+                  "steps": 2310,
+                  "distance": 1.74,
+                  "flights": 0,
+                  "active_energy": 148,
+                  "exercise_min": 6,
+                  "stand_hours": 3
+                }
+              ],
+              "units": {
+                "steps": "count",
+                "distance": "km",
+                "flights": "count",
+                "active_energy": "kcal",
+                "exercise_min": "min",
+                "stand_hours": "count"
+              },
+              "empty": ["wheelchair_pushes"],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "by": "day",
+            "periods": [
+              {
+                "start": "2026-11-15",
+                "end": "2026-11-15",
+                "steps": 8123,
+                "distance": 6.12,
+                "flights": 9,
+                "active_energy": 512,
+                "exercise_min": 41,
+                "stand_hours": 11
+              },
+              {
+                "start": "2026-11-16",
+                "end": "2026-11-16",
+                "steps": 2310,
+                "distance": 1.74,
+                "flights": 0,
+                "active_energy": 148,
+                "exercise_min": 6,
+                "stand_hours": 3
+              }
+            ],
+            "units": {
+              "steps": "count",
+              "distance": "km",
+              "flights": "count",
+              "active_energy": "kcal",
+              "exercise_min": "min",
+              "stand_hours": "count"
+            },
+            "empty": ["wheelchair_pushes"],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_sleep",
+      "family": "health",
+      "copy_key": "health.sleep",
+      "writes": false,
+      "sensitive": false,
+      "description": "Read your sleep (time asleep, stages, awakenings, breathing) from Apple Health on the person's iPhone. Their phone asks them first. Counts back from end_day by day, week or month; the last period ends on end_day. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "x-default": 7,
+            "description": "How many days, weeks or months to read, 1 to 31. Default 7."
+          },
+          "by": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "x-default": "day",
+            "description": "The size of each period. Default day."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["by", "periods", "units", "empty", "truncated"],
+        "properties": {
+          "by": {"type": "string", "enum": ["day", "week", "month"]},
+          "periods": {
+            "type": "array",
+            "maxItems": 31,
+            "description": "Oldest first. Week and month values are totals, or averages for rates and levels (per night for sleep).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"type": "string", "x-format": "date"},
+                "end": {"type": "string", "x-format": "date"},
+                "in_bed_min": {"type": "number"},
+                "asleep_min": {"type": "number"},
+                "core_min": {"type": "number"},
+                "deep_min": {"type": "number"},
+                "rem_min": {"type": "number"},
+                "awake_min": {"type": "number"},
+                "awakenings": {"type": "number"},
+                "breathing_disturbances": {"type": "number"},
+                "wrist_temperature": {"type": "number"},
+                "bedtime": {"type": "string", "x-format": "local_datetime", "description": "By day only: when the night began."},
+                "wake": {"type": "string", "x-format": "local_datetime", "description": "By day only: when the night ended."},
+                "nights": {"type": "integer", "description": "By week and month only: how many nights the averages cover."}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The unit of each value present, in the person's own units.",
+            "properties": {
+              "in_bed_min": {"type": "string", "maxLength": 16},
+              "asleep_min": {"type": "string", "maxLength": 16},
+              "core_min": {"type": "string", "maxLength": 16},
+              "deep_min": {"type": "string", "maxLength": 16},
+              "rem_min": {"type": "string", "maxLength": 16},
+              "awake_min": {"type": "string", "maxLength": 16},
+              "awakenings": {"type": "string", "maxLength": 16},
+              "breathing_disturbances": {"type": "string", "maxLength": 16},
+              "wrist_temperature": {"type": "string", "maxLength": 16}
+            }
+          },
+          "empty": {
+            "type": "array",
+            "maxItems": 9,
+            "description": "Kinds of data with nothing recorded (or no access) in any period: not zero.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "in_bed_min",
+                "asleep_min",
+                "core_min",
+                "deep_min",
+                "rem_min",
+                "awake_min",
+                "awakenings",
+                "breathing_disturbances",
+                "wrist_temperature"
+              ]
+            }
+          },
+          "truncated": {"type": "boolean", "description": "True when older periods were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "two nights",
+          "arguments": {"count": 2},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "b2c3d4e5f6071829a3b4c5d6e7f8091a",
+            "result": {
+              "by": "day",
+              "periods": [
+                {
+                  "start": "2026-11-15",
+                  "end": "2026-11-15",
+                  "bedtime": "2026-11-14T23:10",
+                  "wake": "2026-11-15T06:50",
+                  "in_bed_min": 470,
+                  "asleep_min": 431,
+                  "core_min": 232,
+                  "deep_min": 71,
+                  "rem_min": 102,
+                  "awake_min": 29,
+                  "awakenings": 3,
+                  "breathing_disturbances": 2.1,
+                  "wrist_temperature": 35.12
+                },
+                {
+                  "start": "2026-11-16",
+                  "end": "2026-11-16",
+                  "bedtime": "2026-11-15T23:45",
+                  "wake": "2026-11-16T07:05",
+                  "in_bed_min": 440,
+                  "asleep_min": 402,
+                  "core_min": 215,
+                  "deep_min": 60,
+                  "rem_min": 95,
+                  "awake_min": 38,
+                  "awakenings": 4
+                }
+              ],
+              "units": {
+                "in_bed_min": "min",
+                "asleep_min": "min",
+                "core_min": "min",
+                "deep_min": "min",
+                "rem_min": "min",
+                "awake_min": "min",
+                "awakenings": "count",
+                "breathing_disturbances": "count",
+                "wrist_temperature": "C"
+              },
+              "empty": [],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "by": "day",
+            "periods": [
+              {
+                "start": "2026-11-15",
+                "end": "2026-11-15",
+                "bedtime": "2026-11-14T23:10",
+                "wake": "2026-11-15T06:50",
+                "in_bed_min": 470,
+                "asleep_min": 431,
+                "core_min": 232,
+                "deep_min": 71,
+                "rem_min": 102,
+                "awake_min": 29,
+                "awakenings": 3,
+                "breathing_disturbances": 2.1,
+                "wrist_temperature": 35.12
+              },
+              {
+                "start": "2026-11-16",
+                "end": "2026-11-16",
+                "bedtime": "2026-11-15T23:45",
+                "wake": "2026-11-16T07:05",
+                "in_bed_min": 440,
+                "asleep_min": 402,
+                "core_min": 215,
+                "deep_min": 60,
+                "rem_min": 95,
+                "awake_min": 38,
+                "awakenings": 4
+              }
+            ],
+            "units": {
+              "in_bed_min": "min",
+              "asleep_min": "min",
+              "core_min": "min",
+              "deep_min": "min",
+              "rem_min": "min",
+              "awake_min": "min",
+              "awakenings": "count",
+              "breathing_disturbances": "count",
+              "wrist_temperature": "C"
+            },
+            "empty": [],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        },
+        {
+          "name": "Health switched off",
+          "arguments": {},
+          "answer": {
+            "status": "failed",
+            "schema": 1,
+            "call_id": "c3d4e5f607182930a4b5c6d7e8f9012b",
+            "reason": "permission_denied",
+            "permission": "health"
+          },
+          "model_result": {
+            "ok": false,
+            "error": "health_off",
+            "message": "The person hasn't turned on Apple Health in the Hervi app's Settings. Nothing was read. Don't ask again unless they bring it up; they can turn it on in Hervi's Settings, under Phone tools."
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_heart",
+      "family": "health",
+      "copy_key": "health.heart",
+      "writes": false,
+      "sensitive": false,
+      "description": "Read your heart data (resting and peak rate, HRV, alerts, VO2 max) from Apple Health on the person's iPhone. Their phone asks them first. Counts back from end_day by day, week or month; the last period ends on end_day. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "x-default": 7,
+            "description": "How many days, weeks or months to read, 1 to 31. Default 7."
+          },
+          "by": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "x-default": "day",
+            "description": "The size of each period. Default day."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["by", "periods", "units", "empty", "truncated"],
+        "properties": {
+          "by": {"type": "string", "enum": ["day", "week", "month"]},
+          "periods": {
+            "type": "array",
+            "maxItems": 31,
+            "description": "Oldest first. Week and month values are totals, or averages for rates and levels (per night for sleep).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"type": "string", "x-format": "date"},
+                "end": {"type": "string", "x-format": "date"},
+                "resting": {"type": "number"},
+                "walking_average": {"type": "number"},
+                "lowest": {"type": "number"},
+                "highest": {"type": "number"},
+                "hrv": {"type": "number"},
+                "high_alerts": {"type": "number"},
+                "low_alerts": {"type": "number"},
+                "irregular_alerts": {"type": "number"}
+              }
+            }
+          },
+          "latest": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The newest reading ever recorded, whatever its age. Absent keys have none.",
+            "properties": {
+              "vo2_max": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "cardio_recovery": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "afib_burden": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The unit of each value present, in the person's own units.",
+            "properties": {
+              "resting": {"type": "string", "maxLength": 16},
+              "walking_average": {"type": "string", "maxLength": 16},
+              "lowest": {"type": "string", "maxLength": 16},
+              "highest": {"type": "string", "maxLength": 16},
+              "hrv": {"type": "string", "maxLength": 16},
+              "high_alerts": {"type": "string", "maxLength": 16},
+              "low_alerts": {"type": "string", "maxLength": 16},
+              "irregular_alerts": {"type": "string", "maxLength": 16},
+              "vo2_max": {"type": "string", "maxLength": 16},
+              "cardio_recovery": {"type": "string", "maxLength": 16},
+              "afib_burden": {"type": "string", "maxLength": 16}
+            }
+          },
+          "empty": {
+            "type": "array",
+            "maxItems": 11,
+            "description": "Kinds of data with nothing recorded (or no access) in any period: not zero.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "resting",
+                "walking_average",
+                "lowest",
+                "highest",
+                "hrv",
+                "high_alerts",
+                "low_alerts",
+                "irregular_alerts",
+                "vo2_max",
+                "cardio_recovery",
+                "afib_burden"
+              ]
+            }
+          },
+          "truncated": {"type": "boolean", "description": "True when older periods were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "two days with latest",
+          "arguments": {"count": 2},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "d4e5f60718293a4b5c6d7e8f9012a3b4",
+            "result": {
+              "by": "day",
+              "periods": [
+                {
+                  "start": "2026-11-15",
+                  "end": "2026-11-15",
+                  "resting": 58,
+                  "walking_average": 96,
+                  "lowest": 49,
+                  "highest": 151,
+                  "hrv": 44,
+                  "high_alerts": 0
+                },
+                {"start": "2026-11-16", "end": "2026-11-16", "resting": 57, "lowest": 52, "highest": 118, "hrv": 47}
+              ],
+              "latest": {
+                "vo2_max": {"value": 41.2, "at": "2026-11-02T07:10"},
+                "cardio_recovery": {"value": 24, "at": "2026-11-15T18:05"}
+              },
+              "units": {
+                "resting": "bpm",
+                "walking_average": "bpm",
+                "lowest": "bpm",
+                "highest": "bpm",
+                "hrv": "ms",
+                "high_alerts": "count",
+                "vo2_max": "mL/kg/min",
+                "cardio_recovery": "bpm"
+              },
+              "empty": ["low_alerts", "irregular_alerts", "afib_burden"],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "by": "day",
+            "periods": [
+              {
+                "start": "2026-11-15",
+                "end": "2026-11-15",
+                "resting": 58,
+                "walking_average": 96,
+                "lowest": 49,
+                "highest": 151,
+                "hrv": 44,
+                "high_alerts": 0
+              },
+              {"start": "2026-11-16", "end": "2026-11-16", "resting": 57, "lowest": 52, "highest": 118, "hrv": 47}
+            ],
+            "latest": {
+              "vo2_max": {"value": 41.2, "at": "2026-11-02T07:10"},
+              "cardio_recovery": {"value": 24, "at": "2026-11-15T18:05"}
+            },
+            "units": {
+              "resting": "bpm",
+              "walking_average": "bpm",
+              "lowest": "bpm",
+              "highest": "bpm",
+              "hrv": "ms",
+              "high_alerts": "count",
+              "vo2_max": "mL/kg/min",
+              "cardio_recovery": "bpm"
+            },
+            "empty": ["low_alerts", "irregular_alerts", "afib_burden"],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_body",
+      "family": "health",
+      "copy_key": "health.body",
+      "writes": false,
+      "sensitive": false,
+      "description": "Read your body measurements and vitals (weight, blood pressure, oxygen, glucose) from Apple Health on the person's iPhone. Their phone asks them first. Counts back from end_day by day, week or month; the last period ends on end_day. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "x-default": 7,
+            "description": "How many days, weeks or months to read, 1 to 31. Default 7."
+          },
+          "by": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "x-default": "day",
+            "description": "The size of each period. Default day."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["by", "periods", "units", "empty", "truncated"],
+        "properties": {
+          "by": {"type": "string", "enum": ["day", "week", "month"]},
+          "periods": {
+            "type": "array",
+            "maxItems": 31,
+            "description": "Oldest first. Week and month values are totals, or averages for rates and levels (per night for sleep).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"type": "string", "x-format": "date"},
+                "end": {"type": "string", "x-format": "date"},
+                "weight": {"type": "number"},
+                "bmi": {"type": "number"},
+                "body_fat": {"type": "number"},
+                "lean_mass": {"type": "number"},
+                "height": {"type": "number"},
+                "waist": {"type": "number"},
+                "systolic": {"type": "number"},
+                "diastolic": {"type": "number"},
+                "blood_oxygen": {"type": "number"},
+                "respiratory_rate": {"type": "number"},
+                "body_temperature": {"type": "number"},
+                "blood_glucose": {"type": "number"}
+              }
+            }
+          },
+          "latest": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The newest reading ever recorded, whatever its age. Absent keys have none.",
+            "properties": {
+              "weight": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "bmi": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "body_fat": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "lean_mass": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "height": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "waist": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "systolic": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "diastolic": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "blood_oxygen": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "respiratory_rate": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "body_temperature": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              },
+              "blood_glucose": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "at"],
+                "properties": {"value": {"type": "number"}, "at": {"type": "string", "x-format": "date_or_local_datetime"}}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The unit of each value present, in the person's own units.",
+            "properties": {
+              "weight": {"type": "string", "maxLength": 16},
+              "bmi": {"type": "string", "maxLength": 16},
+              "body_fat": {"type": "string", "maxLength": 16},
+              "lean_mass": {"type": "string", "maxLength": 16},
+              "height": {"type": "string", "maxLength": 16},
+              "waist": {"type": "string", "maxLength": 16},
+              "systolic": {"type": "string", "maxLength": 16},
+              "diastolic": {"type": "string", "maxLength": 16},
+              "blood_oxygen": {"type": "string", "maxLength": 16},
+              "respiratory_rate": {"type": "string", "maxLength": 16},
+              "body_temperature": {"type": "string", "maxLength": 16},
+              "blood_glucose": {"type": "string", "maxLength": 16}
+            }
+          },
+          "empty": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "Kinds of data with nothing recorded (or no access) in any period: not zero.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "weight",
+                "bmi",
+                "body_fat",
+                "lean_mass",
+                "height",
+                "waist",
+                "systolic",
+                "diastolic",
+                "blood_oxygen",
+                "respiratory_rate",
+                "body_temperature",
+                "blood_glucose"
+              ]
+            }
+          },
+          "truncated": {"type": "boolean", "description": "True when older periods were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "month with latest",
+          "arguments": {"count": 1, "by": "month"},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "e5f60718293a4b5c6d7e8f9012a3b4c5",
+            "result": {
+              "by": "month",
+              "periods": [
+                {
+                  "start": "2026-11-01",
+                  "end": "2026-11-16",
+                  "weight": 71.4,
+                  "systolic": 118,
+                  "diastolic": 76,
+                  "blood_oxygen": 97.5
+                }
+              ],
+              "latest": {
+                "weight": {"value": 71.2, "at": "2026-11-15T07:30"},
+                "height": {"value": 172, "at": "2024-03-02"},
+                "systolic": {"value": 116, "at": "2026-11-14T08:00"},
+                "diastolic": {"value": 75, "at": "2026-11-14T08:00"}
+              },
+              "units": {"weight": "kg", "height": "cm", "systolic": "mmHg", "diastolic": "mmHg", "blood_oxygen": "%"},
+              "empty": ["bmi", "body_fat", "lean_mass", "waist", "respiratory_rate", "body_temperature", "blood_glucose"],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "by": "month",
+            "periods": [
+              {
+                "start": "2026-11-01",
+                "end": "2026-11-16",
+                "weight": 71.4,
+                "systolic": 118,
+                "diastolic": 76,
+                "blood_oxygen": 97.5
+              }
+            ],
+            "latest": {
+              "weight": {"value": 71.2, "at": "2026-11-15T07:30"},
+              "height": {"value": 172, "at": "2024-03-02"},
+              "systolic": {"value": 116, "at": "2026-11-14T08:00"},
+              "diastolic": {"value": 75, "at": "2026-11-14T08:00"}
+            },
+            "units": {"weight": "kg", "height": "cm", "systolic": "mmHg", "diastolic": "mmHg", "blood_oxygen": "%"},
+            "empty": ["bmi", "body_fat", "lean_mass", "waist", "respiratory_rate", "body_temperature", "blood_glucose"],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_workouts",
+      "family": "health",
+      "copy_key": "health.workouts",
+      "writes": false,
+      "sensitive": false,
+      "description": "Read your workouts (kind, start, minutes, energy, distance and heart rate) from Apple Health on the person's iPhone. Their phone asks them first. Reads days back from end_day, newest first, at most limit entries. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 92,
+            "x-default": 7,
+            "description": "How many days back to read, ending on end_day, 1 to 92. Default 7."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "x-default": 25,
+            "description": "The most entries to return, newest first, 1 to 50. Default 25."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workouts", "truncated"],
+        "properties": {
+          "workouts": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "start", "minutes"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "maxLength": 40,
+                  "description": "Plain words such as running, walking or yoga; other when none fits."
+                },
+                "start": {"type": "string", "x-format": "local_datetime"},
+                "minutes": {"type": "integer"},
+                "active_energy": {"type": "number"},
+                "distance": {"type": "number"},
+                "average_heart_rate": {"type": "number"}
+              }
+            },
+            "description": "Newest first."
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "active_energy": {"type": "string", "maxLength": 16},
+              "distance": {"type": "string", "maxLength": 16},
+              "average_heart_rate": {"type": "string", "maxLength": 16}
+            }
+          },
+          "truncated": {"type": "boolean", "description": "True when older entries were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "recent workouts",
+          "arguments": {"days": 3, "limit": 5},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "f60718293a4b5c6d7e8f9012a3b4c5d6",
+            "result": {
+              "workouts": [
+                {
+                  "kind": "running",
+                  "start": "2026-11-15T07:05",
+                  "minutes": 32,
+                  "active_energy": 331,
+                  "distance": 5.2,
+                  "average_heart_rate": 152
+                },
+                {"kind": "yoga", "start": "2026-11-14T18:30", "minutes": 45, "active_energy": 118}
+              ],
+              "units": {"active_energy": "kcal", "distance": "km", "average_heart_rate": "bpm"},
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "workouts": [
+              {
+                "kind": "running",
+                "start": "2026-11-15T07:05",
+                "minutes": 32,
+                "active_energy": 331,
+                "distance": 5.2,
+                "average_heart_rate": 152
+              },
+              {"kind": "yoga", "start": "2026-11-14T18:30", "minutes": 45, "active_energy": 118}
+            ],
+            "units": {"active_energy": "kcal", "distance": "km", "average_heart_rate": "bpm"},
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_mindfulness",
+      "family": "health",
+      "copy_key": "health.mindfulness",
+      "writes": false,
+      "sensitive": false,
+      "description": "Read your mindful minutes (mindful minutes) from Apple Health on the person's iPhone. Their phone asks them first. Counts back from end_day by day, week or month; the last period ends on end_day. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "x-default": 7,
+            "description": "How many days, weeks or months to read, 1 to 31. Default 7."
+          },
+          "by": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "x-default": "day",
+            "description": "The size of each period. Default day."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["by", "periods", "units", "empty", "truncated"],
+        "properties": {
+          "by": {"type": "string", "enum": ["day", "week", "month"]},
+          "periods": {
+            "type": "array",
+            "maxItems": 31,
+            "description": "Oldest first. Week and month values are totals, or averages for rates and levels (per night for sleep).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"type": "string", "x-format": "date"},
+                "end": {"type": "string", "x-format": "date"},
+                "mindful_min": {"type": "number"}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The unit of each value present, in the person's own units.",
+            "properties": {"mindful_min": {"type": "string", "maxLength": 16}}
+          },
+          "empty": {
+            "type": "array",
+            "maxItems": 1,
+            "description": "Kinds of data with nothing recorded (or no access) in any period: not zero.",
+            "items": {"type": "string", "enum": ["mindful_min"]}
+          },
+          "truncated": {"type": "boolean", "description": "True when older periods were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "two days",
+          "arguments": {"count": 2},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "0718293a4b5c6d7e8f9012a3b4c5d6e7",
+            "result": {
+              "by": "day",
+              "periods": [
+                {"start": "2026-11-15", "end": "2026-11-15", "mindful_min": 10},
+                {"start": "2026-11-16", "end": "2026-11-16", "mindful_min": 0}
+              ],
+              "units": {"mindful_min": "min"},
+              "empty": [],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "by": "day",
+            "periods": [
+              {"start": "2026-11-15", "end": "2026-11-15", "mindful_min": 10},
+              {"start": "2026-11-16", "end": "2026-11-16", "mindful_min": 0}
+            ],
+            "units": {"mindful_min": "min"},
+            "empty": [],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_nutrition",
+      "family": "health",
+      "copy_key": "health.nutrition",
+      "writes": false,
+      "sensitive": false,
+      "description": "Read your nutrition (energy, macros, vitamins, minerals, water and caffeine) from Apple Health on the person's iPhone. Their phone asks them first. Counts back from end_day by day, week or month; the last period ends on end_day. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "x-default": 7,
+            "description": "How many days, weeks or months to read, 1 to 31. Default 7."
+          },
+          "by": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "x-default": "day",
+            "description": "The size of each period. Default day."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["by", "periods", "units", "empty", "truncated"],
+        "properties": {
+          "by": {"type": "string", "enum": ["day", "week", "month"]},
+          "periods": {
+            "type": "array",
+            "maxItems": 31,
+            "description": "Oldest first. Week and month values are totals, or averages for rates and levels (per night for sleep).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"type": "string", "x-format": "date"},
+                "end": {"type": "string", "x-format": "date"},
+                "energy": {"type": "number"},
+                "protein": {"type": "number"},
+                "carbs": {"type": "number"},
+                "fat": {"type": "number"},
+                "saturated_fat": {"type": "number"},
+                "sugar": {"type": "number"},
+                "fiber": {"type": "number"},
+                "sodium": {"type": "number"},
+                "cholesterol": {"type": "number"},
+                "calcium": {"type": "number"},
+                "iron": {"type": "number"},
+                "potassium": {"type": "number"},
+                "vitamin_c": {"type": "number"},
+                "vitamin_d": {"type": "number"},
+                "water": {"type": "number"},
+                "caffeine": {"type": "number"}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The unit of each value present, in the person's own units.",
+            "properties": {
+              "energy": {"type": "string", "maxLength": 16},
+              "protein": {"type": "string", "maxLength": 16},
+              "carbs": {"type": "string", "maxLength": 16},
+              "fat": {"type": "string", "maxLength": 16},
+              "saturated_fat": {"type": "string", "maxLength": 16},
+              "sugar": {"type": "string", "maxLength": 16},
+              "fiber": {"type": "string", "maxLength": 16},
+              "sodium": {"type": "string", "maxLength": 16},
+              "cholesterol": {"type": "string", "maxLength": 16},
+              "calcium": {"type": "string", "maxLength": 16},
+              "iron": {"type": "string", "maxLength": 16},
+              "potassium": {"type": "string", "maxLength": 16},
+              "vitamin_c": {"type": "string", "maxLength": 16},
+              "vitamin_d": {"type": "string", "maxLength": 16},
+              "water": {"type": "string", "maxLength": 16},
+              "caffeine": {"type": "string", "maxLength": 16}
+            }
+          },
+          "empty": {
+            "type": "array",
+            "maxItems": 16,
+            "description": "Kinds of data with nothing recorded (or no access) in any period: not zero.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "energy",
+                "protein",
+                "carbs",
+                "fat",
+                "saturated_fat",
+                "sugar",
+                "fiber",
+                "sodium",
+                "cholesterol",
+                "calcium",
+                "iron",
+                "potassium",
+                "vitamin_c",
+                "vitamin_d",
+                "water",
+                "caffeine"
+              ]
+            }
+          },
+          "truncated": {"type": "boolean", "description": "True when older periods were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "yesterday",
+          "arguments": {"end_day": "2026-11-15", "count": 1},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "18293a4b5c6d7e8f9012a3b4c5d6e7f8",
+            "result": {
+              "by": "day",
+              "periods": [
+                {
+                  "start": "2026-11-15",
+                  "end": "2026-11-15",
+                  "energy": 2140,
+                  "protein": 96.3,
+                  "carbs": 240.5,
+                  "fat": 78.2,
+                  "sugar": 52.4,
+                  "fiber": 26.1,
+                  "sodium": 2310.0,
+                  "water": 1850.0,
+                  "caffeine": 180.0
+                }
+              ],
+              "units": {
+                "energy": "kcal",
+                "protein": "g",
+                "carbs": "g",
+                "fat": "g",
+                "sugar": "g",
+                "fiber": "g",
+                "sodium": "mg",
+                "water": "mL",
+                "caffeine": "mg"
+              },
+              "empty": ["saturated_fat", "cholesterol", "calcium", "iron", "potassium", "vitamin_c", "vitamin_d"],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "by": "day",
+            "periods": [
+              {
+                "start": "2026-11-15",
+                "end": "2026-11-15",
+                "energy": 2140,
+                "protein": 96.3,
+                "carbs": 240.5,
+                "fat": 78.2,
+                "sugar": 52.4,
+                "fiber": 26.1,
+                "sodium": 2310.0,
+                "water": 1850.0,
+                "caffeine": 180.0
+              }
+            ],
+            "units": {
+              "energy": "kcal",
+              "protein": "g",
+              "carbs": "g",
+              "fat": "g",
+              "sugar": "g",
+              "fiber": "g",
+              "sodium": "mg",
+              "water": "mL",
+              "caffeine": "mg"
+            },
+            "empty": ["saturated_fat", "cholesterol", "calcium", "iron", "potassium", "vitamin_c", "vitamin_d"],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_mobility",
+      "family": "health",
+      "copy_key": "health.mobility",
+      "writes": false,
+      "sensitive": false,
+      "description": "Read your mobility, hearing and daylight data (walking, sound exposure, daylight) from Apple Health on the person's iPhone. Their phone asks them first. Counts back from end_day by day, week or month; the last period ends on end_day. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "x-default": 7,
+            "description": "How many days, weeks or months to read, 1 to 31. Default 7."
+          },
+          "by": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "x-default": "day",
+            "description": "The size of each period. Default day."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["by", "periods", "units", "empty", "truncated"],
+        "properties": {
+          "by": {"type": "string", "enum": ["day", "week", "month"]},
+          "periods": {
+            "type": "array",
+            "maxItems": 31,
+            "description": "Oldest first. Week and month values are totals, or averages for rates and levels (per night for sleep).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"type": "string", "x-format": "date"},
+                "end": {"type": "string", "x-format": "date"},
+                "walking_steadiness": {"type": "number"},
+                "walking_speed": {"type": "number"},
+                "step_length": {"type": "number"},
+                "walking_asymmetry": {"type": "number"},
+                "double_support": {"type": "number"},
+                "six_minute_walk": {"type": "number"},
+                "headphone_audio": {"type": "number"},
+                "environmental_sound": {"type": "number"},
+                "daylight_min": {"type": "number"}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The unit of each value present, in the person's own units.",
+            "properties": {
+              "walking_steadiness": {"type": "string", "maxLength": 16},
+              "walking_speed": {"type": "string", "maxLength": 16},
+              "step_length": {"type": "string", "maxLength": 16},
+              "walking_asymmetry": {"type": "string", "maxLength": 16},
+              "double_support": {"type": "string", "maxLength": 16},
+              "six_minute_walk": {"type": "string", "maxLength": 16},
+              "headphone_audio": {"type": "string", "maxLength": 16},
+              "environmental_sound": {"type": "string", "maxLength": 16},
+              "daylight_min": {"type": "string", "maxLength": 16}
+            }
+          },
+          "empty": {
+            "type": "array",
+            "maxItems": 9,
+            "description": "Kinds of data with nothing recorded (or no access) in any period: not zero.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "walking_steadiness",
+                "walking_speed",
+                "step_length",
+                "walking_asymmetry",
+                "double_support",
+                "six_minute_walk",
+                "headphone_audio",
+                "environmental_sound",
+                "daylight_min"
+              ]
+            }
+          },
+          "truncated": {"type": "boolean", "description": "True when older periods were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "two days",
+          "arguments": {"count": 2},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "293a4b5c6d7e8f9012a3b4c5d6e7f809",
+            "result": {
+              "by": "day",
+              "periods": [
+                {
+                  "start": "2026-11-15",
+                  "end": "2026-11-15",
+                  "walking_steadiness": 96,
+                  "walking_speed": 4.9,
+                  "step_length": 71,
+                  "double_support": 27.4,
+                  "headphone_audio": 68,
+                  "environmental_sound": 62,
+                  "daylight_min": 74
+                },
+                {
+                  "start": "2026-11-16",
+                  "end": "2026-11-16",
+                  "walking_steadiness": 95,
+                  "walking_speed": 5.1,
+                  "daylight_min": 22
+                }
+              ],
+              "units": {
+                "walking_steadiness": "%",
+                "walking_speed": "km/h",
+                "step_length": "cm",
+                "double_support": "%",
+                "headphone_audio": "dB",
+                "environmental_sound": "dB",
+                "daylight_min": "min"
+              },
+              "empty": ["walking_asymmetry", "six_minute_walk"],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "by": "day",
+            "periods": [
+              {
+                "start": "2026-11-15",
+                "end": "2026-11-15",
+                "walking_steadiness": 96,
+                "walking_speed": 4.9,
+                "step_length": 71,
+                "double_support": 27.4,
+                "headphone_audio": 68,
+                "environmental_sound": 62,
+                "daylight_min": 74
+              },
+              {
+                "start": "2026-11-16",
+                "end": "2026-11-16",
+                "walking_steadiness": 95,
+                "walking_speed": 5.1,
+                "daylight_min": 22
+              }
+            ],
+            "units": {
+              "walking_steadiness": "%",
+              "walking_speed": "km/h",
+              "step_length": "cm",
+              "double_support": "%",
+              "headphone_audio": "dB",
+              "environmental_sound": "dB",
+              "daylight_min": "min"
+            },
+            "empty": ["walking_asymmetry", "six_minute_walk"],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_cycle",
+      "family": "health",
+      "copy_key": "health.cycle",
+      "writes": false,
+      "sensitive": true,
+      "description": "Read your cycle tracking (periods, tests and symptoms they logged) from Apple Health on the person's iPhone. Their phone asks them first. Reads days back from end_day, newest first, at most limit entries. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 92,
+            "x-default": 31,
+            "description": "How many days back to read, ending on end_day, 1 to 92. Default 31."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "x-default": 25,
+            "description": "The most entries to return, newest first, 1 to 50. Default 25."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entries", "truncated"],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "start"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "period",
+                    "spotting",
+                    "ovulation_test",
+                    "cervical_mucus",
+                    "sexual_activity",
+                    "pregnancy",
+                    "lactation",
+                    "contraceptive",
+                    "pregnancy_test",
+                    "progesterone_test",
+                    "basal_body_temperature",
+                    "irregular_cycles",
+                    "infrequent_cycles",
+                    "prolonged_periods",
+                    "persistent_spotting",
+                    "bleeding_during_pregnancy",
+                    "bleeding_after_pregnancy",
+                    "menopause",
+                    "bleeding_after_menopause"
+                  ]
+                },
+                "start": {"type": "string", "x-format": "date_or_local_datetime"},
+                "end": {"type": "string", "x-format": "date_or_local_datetime"},
+                "value": {
+                  "type": "string",
+                  "maxLength": 40,
+                  "description": "Plain words: a flow (light, medium, heavy), a test result (positive, negative, lh_surge), a mucus type or a contraceptive. Absent when none."
+                },
+                "amount": {"type": "number", "description": "Basal body temperature only."}
+              }
+            },
+            "description": "Newest first."
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {"basal_body_temperature": {"type": "string", "maxLength": 16}}
+          },
+          "truncated": {"type": "boolean", "description": "True when older entries were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "this month",
+          "arguments": {},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "3a4b5c6d7e8f9012a3b4c5d6e7f80910",
+            "result": {
+              "entries": [
+                {"kind": "basal_body_temperature", "start": "2026-11-16T06:40", "amount": 36.45},
+                {"kind": "period", "start": "2026-11-12", "end": "2026-11-15", "value": "medium"},
+                {"kind": "cervical_mucus", "start": "2026-10-30", "value": "egg_white"}
+              ],
+              "units": {"basal_body_temperature": "C"},
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "entries": [
+              {"kind": "basal_body_temperature", "start": "2026-11-16T06:40", "amount": 36.45},
+              {"kind": "period", "start": "2026-11-12", "end": "2026-11-15", "value": "medium"},
+              {"kind": "cervical_mucus", "start": "2026-10-30", "value": "egg_white"}
+            ],
+            "units": {"basal_body_temperature": "C"},
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        },
+        {
+          "name": "area kept private",
+          "arguments": {},
+          "answer": {
+            "status": "failed",
+            "schema": 1,
+            "call_id": "4b5c6d7e8f9012a3b4c5d6e7f8091021",
+            "reason": "permission_denied",
+            "permission": "health_area"
+          },
+          "model_result": {
+            "ok": false,
+            "error": "health_area_off",
+            "message": "The person keeps this kind of Health data private in the Hervi app's Settings. Nothing was read. Don't ask again unless they bring it up."
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_mood",
+      "family": "health",
+      "copy_key": "health.mood",
+      "writes": false,
+      "sensitive": true,
+      "description": "Read your moods (how they felt and what about) from Apple Health on the person's iPhone. Their phone asks them first. Reads days back from end_day, newest first, at most limit entries. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 92,
+            "x-default": 7,
+            "description": "How many days back to read, ending on end_day, 1 to 92. Default 7."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "x-default": 25,
+            "description": "The most entries to return, newest first, 1 to 50. Default 25."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["moods", "truncated"],
+        "properties": {
+          "moods": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["at", "kind", "pleasantness", "feeling", "labels", "about"],
+              "properties": {
+                "at": {"type": "string", "x-format": "local_datetime"},
+                "kind": {"type": "string", "enum": ["momentary", "daily"]},
+                "pleasantness": {"type": "number", "minimum": -1, "maximum": 1},
+                "feeling": {
+                  "type": "string",
+                  "enum": [
+                    "very_unpleasant",
+                    "unpleasant",
+                    "slightly_unpleasant",
+                    "neutral",
+                    "slightly_pleasant",
+                    "pleasant",
+                    "very_pleasant"
+                  ]
+                },
+                "labels": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 30}},
+                "about": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 30}}
+              }
+            },
+            "description": "Newest first."
+          },
+          "truncated": {"type": "boolean", "description": "True when older entries were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "recent moods",
+          "arguments": {"days": 3},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "5c6d7e8f9012a3b4c5d6e7f809102132",
+            "result": {
+              "moods": [
+                {
+                  "at": "2026-11-15T21:10",
+                  "kind": "momentary",
+                  "pleasantness": 0.45,
+                  "feeling": "pleasant",
+                  "labels": ["calm", "grateful"],
+                  "about": ["family"]
+                },
+                {
+                  "at": "2026-11-14T18:00",
+                  "kind": "daily",
+                  "pleasantness": -0.3,
+                  "feeling": "slightly_unpleasant",
+                  "labels": ["stressed"],
+                  "about": ["work"]
+                }
+              ],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "moods": [
+              {
+                "at": "2026-11-15T21:10",
+                "kind": "momentary",
+                "pleasantness": 0.45,
+                "feeling": "pleasant",
+                "labels": ["calm", "grateful"],
+                "about": ["family"]
+              },
+              {
+                "at": "2026-11-14T18:00",
+                "kind": "daily",
+                "pleasantness": -0.3,
+                "feeling": "slightly_unpleasant",
+                "labels": ["stressed"],
+                "about": ["work"]
+              }
+            ],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_medications",
+      "family": "health",
+      "copy_key": "health.medications",
+      "writes": false,
+      "sensitive": true,
+      "description": "Read your medications (their medications and recent doses) from Apple Health on the person's iPhone. Their phone asks them first. Reads days back from end_day, newest first, at most limit entries. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 92,
+            "x-default": 7,
+            "description": "How many days back to read, ending on end_day, 1 to 92. Default 7."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "x-default": 25,
+            "description": "The most entries to return, newest first, 1 to 50. Default 25."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["medications", "doses", "truncated"],
+        "properties": {
+          "medications": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "scheduled"],
+              "properties": {
+                "name": {"type": "string", "maxLength": 100, "description": "The person's nickname for it, else its name."},
+                "form": {
+                  "type": "string",
+                  "maxLength": 40,
+                  "description": "Plain words such as tablet or capsule. Absent when unknown."
+                },
+                "scheduled": {"type": "boolean"}
+              }
+            },
+            "description": "Current medications only; archived ones are left out."
+          },
+          "doses": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["medication", "at", "status"],
+              "properties": {
+                "medication": {"type": "string", "maxLength": 100},
+                "at": {"type": "string", "x-format": "local_datetime"},
+                "status": {
+                  "type": "string",
+                  "enum": ["taken", "skipped", "snoozed", "not_interacted", "notification_not_sent", "not_logged"]
+                },
+                "scheduled_for": {"type": "string", "x-format": "local_datetime"},
+                "dose": {"type": "number"}
+              }
+            },
+            "description": "Newest first."
+          },
+          "truncated": {"type": "boolean", "description": "True when older entries were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "with doses",
+          "arguments": {"days": 2},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "6d7e8f9012a3b4c5d6e7f80910213243",
+            "result": {
+              "medications": [
+                {"name": "Morning pill", "form": "tablet", "scheduled": true},
+                {"name": "Ibuprofen", "form": "capsule", "scheduled": false}
+              ],
+              "doses": [
+                {
+                  "medication": "Morning pill",
+                  "at": "2026-11-16T08:05",
+                  "status": "taken",
+                  "scheduled_for": "2026-11-16T08:00",
+                  "dose": 1
+                },
+                {"medication": "Ibuprofen", "at": "2026-11-15T14:20", "status": "taken", "dose": 2},
+                {
+                  "medication": "Morning pill",
+                  "at": "2026-11-15T10:30",
+                  "status": "skipped",
+                  "scheduled_for": "2026-11-15T08:00"
+                }
+              ],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "medications": [
+              {"name": "Morning pill", "form": "tablet", "scheduled": true},
+              {"name": "Ibuprofen", "form": "capsule", "scheduled": false}
+            ],
+            "doses": [
+              {
+                "medication": "Morning pill",
+                "at": "2026-11-16T08:05",
+                "status": "taken",
+                "scheduled_for": "2026-11-16T08:00",
+                "dose": 1
+              },
+              {"medication": "Ibuprofen", "at": "2026-11-15T14:20", "status": "taken", "dose": 2},
+              {
+                "medication": "Morning pill",
+                "at": "2026-11-15T10:30",
+                "status": "skipped",
+                "scheduled_for": "2026-11-15T08:00"
+              }
+            ],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_symptoms",
+      "family": "health",
+      "copy_key": "health.symptoms",
+      "writes": false,
+      "sensitive": true,
+      "description": "Read your symptoms (what they logged and how severe) from Apple Health on the person's iPhone. Their phone asks them first. Reads days back from end_day, newest first, at most limit entries. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 92,
+            "x-default": 7,
+            "description": "How many days back to read, ending on end_day, 1 to 92. Default 7."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "x-default": 25,
+            "description": "The most entries to return, newest first, 1 to 50. Default 25."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["symptoms", "truncated"],
+        "properties": {
+          "symptoms": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["symptom", "start", "severity"],
+              "properties": {
+                "symptom": {"type": "string", "maxLength": 40, "description": "Plain words such as headache or lower back pain."},
+                "start": {"type": "string", "x-format": "local_datetime"},
+                "end": {"type": "string", "x-format": "local_datetime"},
+                "severity": {"type": "string", "enum": ["unspecified", "not_present", "mild", "moderate", "severe"]}
+              }
+            },
+            "description": "Newest first."
+          },
+          "truncated": {"type": "boolean", "description": "True when older entries were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "a headache",
+          "arguments": {"days": 7},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "7e8f9012a3b4c5d6e7f8091021324354",
+            "result": {
+              "symptoms": [
+                {"symptom": "headache", "start": "2026-11-15T16:00", "end": "2026-11-15T19:30", "severity": "moderate"},
+                {"symptom": "lower back pain", "start": "2026-11-13T09:00", "severity": "mild"}
+              ],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "symptoms": [
+              {"symptom": "headache", "start": "2026-11-15T16:00", "end": "2026-11-15T19:30", "severity": "moderate"},
+              {"symptom": "lower back pain", "start": "2026-11-13T09:00", "severity": "mild"}
+            ],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hervi_health_alcohol",
+      "family": "health",
+      "copy_key": "health.alcohol",
+      "writes": false,
+      "sensitive": true,
+      "description": "Read your alcohol logs (drinks and blood alcohol) from Apple Health on the person's iPhone. Their phone asks them first. Counts back from end_day by day, week or month; the last period ends on end_day. Missing values mean nothing recorded or no access, never zero.",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "end_day": {
+            "type": "string",
+            "maxLength": 10,
+            "x-format": "day",
+            "x-default": "today",
+            "description": "The last day to include: today, tomorrow or YYYY-MM-DD. Default today."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "x-default": 7,
+            "description": "How many days, weeks or months to read, 1 to 31. Default 7."
+          },
+          "by": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "x-default": "day",
+            "description": "The size of each period. Default day."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["by", "periods", "units", "empty", "truncated"],
+        "properties": {
+          "by": {"type": "string", "enum": ["day", "week", "month"]},
+          "periods": {
+            "type": "array",
+            "maxItems": 31,
+            "description": "Oldest first. Week and month values are totals, or averages for rates and levels (per night for sleep).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "end"],
+              "properties": {
+                "start": {"type": "string", "x-format": "date"},
+                "end": {"type": "string", "x-format": "date"},
+                "drinks": {"type": "number"},
+                "blood_alcohol": {"type": "number"}
+              }
+            }
+          },
+          "units": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The unit of each value present, in the person's own units.",
+            "properties": {"drinks": {"type": "string", "maxLength": 16}, "blood_alcohol": {"type": "string", "maxLength": 16}}
+          },
+          "empty": {
+            "type": "array",
+            "maxItems": 2,
+            "description": "Kinds of data with nothing recorded (or no access) in any period: not zero.",
+            "items": {"type": "string", "enum": ["drinks", "blood_alcohol"]}
+          },
+          "truncated": {"type": "boolean", "description": "True when older periods were left out to fit."}
+        }
+      },
+      "examples": [
+        {
+          "name": "the weekend",
+          "arguments": {"count": 2},
+          "answer": {
+            "status": "ok",
+            "schema": 1,
+            "call_id": "8f9012a3b4c5d6e7f809102132435465",
+            "result": {
+              "by": "day",
+              "periods": [
+                {"start": "2026-11-14", "end": "2026-11-14", "drinks": 3, "blood_alcohol": 0.083},
+                {"start": "2026-11-15", "end": "2026-11-15", "drinks": 0}
+              ],
+              "units": {"drinks": "count", "blood_alcohol": "%"},
+              "empty": [],
+              "truncated": false
+            },
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          },
+          "model_result": {
+            "ok": true,
+            "by": "day",
+            "periods": [
+              {"start": "2026-11-14", "end": "2026-11-14", "drinks": 3, "blood_alcohol": 0.083},
+              {"start": "2026-11-15", "end": "2026-11-15", "drinks": 0}
+            ],
+            "units": {"drinks": "count", "blood_alcohol": "%"},
+            "empty": [],
+            "truncated": false,
+            "phone": {"now": "2026-11-16T09:20", "time_zone": "America/New_York", "utc_offset": "-05:00"}
+          }
+        }
+      ]
+    }
+  ]
+}

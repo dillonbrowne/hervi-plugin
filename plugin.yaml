@@ -1,0 +1,49 @@
+name: hervi
+version: 0.4.2
+description: "Lets the assistant ask the person's iPhone, through the Hervi app, to add and check reminders and calendar events, get the weather, find roughly where they are and, when the household turns it on, read their Apple Health data. Every request shows a card on the phone, and nothing runs until the person taps Allow. Optionally notifies the phone when the app is closed. Hervi app chats through hermes serve only."
+kind: standalone
+requires_hermes: ">=0.22.5,<0.24"
+platforms:
+  - linux
+  - macos
+provides_hooks:
+  - on_session_end
+  - on_human_input_request
+provides_tools:
+  - hervi_reminders_add
+  - hervi_reminders_list
+  - hervi_reminders_complete
+  - hervi_calendar_list
+  - hervi_calendar_add
+  - hervi_weather_get
+  - hervi_location_get
+  - hervi_health_activity
+  - hervi_health_sleep
+  - hervi_health_heart
+  - hervi_health_body
+  - hervi_health_workouts
+  - hervi_health_mindfulness
+  - hervi_health_nutrition
+  - hervi_health_mobility
+  - hervi_health_cycle
+  - hervi_health_mood
+  - hervi_health_medications
+  - hervi_health_symptoms
+  - hervi_health_alcohol
+config_schema:
+  timeout_s:
+    type: int
+    default: 300
+    description: "Seconds to wait for the person to answer on their phone: 10 to 300, and at most the tool call timeout less 30."
+  push:
+    type: bool
+    default: false
+    description: "Notify this profile's phones when the Hervi app is closed (a reply is ready, an OK or a quick question waits), through the push relay. Off by default; each person also turns it on in the app."
+  health:
+    type: bool
+    default: false
+    description: "Let the assistant ask this profile's phone for Apple Health data. Off by default; each person also turns it on in the app, and every request shows a card. Use only for a profile one person uses."
+  push_relay:
+    type: str
+    default: "https://relay.hervi.app"
+    description: "The push relay's https address. It sees only each phone's notification token, the kind and two opaque tags."

@@ -43,16 +43,16 @@ class StatusTests(CliTest):
         code, text = self.status("status")
         self.assertEqual(code, 0)
         lines = text.splitlines()
-        self.assertEqual(lines[0], "Hervi plugin 0.4.2 (phone tools contract 1, 20 tools; push contract 1)")
-        self.assertIn("  Hermes          0.22.5 (this plugin supports >=0.22.5,<0.24)", lines)
-        self.assertIn("  Internals       ok", lines)
-        self.assertIn("  Server request  hervi.phone_tool is declared in this process", lines)
+        self.assertEqual(lines[0], "Hervi plugin 0.5.0 (phone tools contract 1, 20 tools; push contract 1)")
+        self.assertIn("  Hermes          1.0.4 (this plugin supports >=1.0.4,<1.1)", lines)
+        self.assertIn("  Plugin API      ok", lines)
+        self.assertIn("  Server request  plugin.request (hervi / phone_tool); requires a compatible mobile client", lines)
         self.assertIn("  Plugin          enabled (plugins.enabled lists hervi)", lines)
         self.assertIn("  Toolset         on (platform_toolsets.cli lists hervi_phone)", lines)
         self.assertIn("  Isolation       none (in-process plugins and turns)", lines)
         self.assertIn("  Wait            300 s for an answer on the phone (Hermes's tool-call limit: 420 s)", lines)
-        self.assertEqual(lines[-1], "Ready: restart the dashboard (hermes serve), then start a new chat in the "
-                                    "Hervi app.")
+        self.assertEqual(lines[-1], "Profile ready. Client not checked. The current App Store build needs plugin 0.4.2.")
+        self.assertIn("  Phone tools     off (plugins.entries.hervi.settings.phone_tools)", lines)
         self.assertNotIn("Problems:", text)
         self.assertNotIn("SECRET", text)
         self.assertNotIn("glm", text)
@@ -86,8 +86,7 @@ class StatusTests(CliTest):
         self.assertIn("  - plugins.isolation is host", text)
         self.assertIn("too short", text)
         self.assertIn("  Wait            10 s for an answer on the phone (Hermes's tool-call limit: 25 s)", text)
-        self.assertTrue(text.rstrip().endswith("Not ready: fix the problems above, then restart the dashboard "
-                                               "(hermes serve)."))
+        self.assertTrue(text.rstrip().endswith("Not ready: fix the problems above, then restart the gateway."))
         self.assertNotIn("SECRET", text)
 
     def test_the_toolset_on_only_by_default_is_a_note(self):
@@ -108,18 +107,18 @@ class StatusTests(CliTest):
         self.assertEqual(facts["toolset"]["state"], "on")
         self.assertNotIn("SECRET", text)
 
-    def test_a_hermes_without_the_internals(self):
-        self.hermes.modules["tui_gateway.server_requests"].__dict__.pop("send")
+    def test_a_hermes_without_the_public_api(self):
+        self.ctx.request_client = None
         code, text = self.status("status")
         self.assertEqual(code, 1)
-        self.assertIn("  Internals       missing tui_gateway.server_requests.send", text)
-        self.assertIn("This Hermes (0.22.5) lacks tui_gateway.server_requests.send", text)
+        self.assertIn("  Plugin API      missing ctx.request_client", text)
+        self.assertIn("This Hermes (1.0.4) lacks ctx.request_client", text)
 
     def test_the_manifest_fields(self):
         cli = self.plugin.cli
         self.assertEqual(cli.manifest_field("name"), "hervi")
-        self.assertEqual(cli.manifest_field("version"), "0.4.2")
-        self.assertEqual(cli.manifest_field("requires_hermes"), ">=0.22.5,<0.24")
+        self.assertEqual(cli.manifest_field("requires_hermes"), ">=1.0.4,<1.1")
+        self.assertEqual(cli.manifest_field("version"), "0.5.0")
         self.assertEqual(cli.manifest_field("nothing"), "")
 
 

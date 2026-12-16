@@ -2,8 +2,8 @@
 
 Family profiles switch the `skills` toolset off, so the plugin explains its tools through
 `ctx.register_system_prompt_section` instead of a skill. The section is a callable: Hermes renders it once per new
-chat with the session's info, and it returns text only when the chat's platform is `hervi` (the source the Hervi
-app gives its chats) and the profile hasn't switched the `hervi_phone` toolset off. Hermes freezes the rendered
+chat with the session's info, and it returns text only for a Hervi client on the GUI surface
+when the profile hasn't switched the `hervi_phone` toolset off. Hermes freezes the rendered
 prompt into the chat, so a change shows in new chats.
 
 The files note (`FILES_SECTION_ID`) is its own section, in every Hervi chat whether or not the phone tools are on:
@@ -18,14 +18,13 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from . import health
-from .checks import toolset_state
+from .checks import phone_tools_enabled, toolset_state
 from .contract import Contract
 
 SECTION_ID = "hervi.phone"
 POSITION = "after_memory"
 #: Hermes's limit for one section.
 MAX_CHARS = 4000
-HERVI_PLATFORM = "hervi"
 
 TEXT = """\
 **Your person's iPhone (Hervi).** This chat comes from the Hervi app on the person's iPhone. You can ask their \
@@ -71,10 +70,14 @@ full path to a file written outside code formatting shows the same way, so to me
 just its name. Never ask them to open a path themselves."""
 
 
+def _hervi(info: Mapping[str, Any]) -> bool:
+    return info.get("platform") == "desktop" and info.get("client") == "hervi"
+
+
 def render_files(info: Mapping[str, Any]) -> str:
     """The files note in Hervi chats, else ""."""
     try:
-        return FILES_TEXT if str((info or {}).get("platform") or "").strip() == HERVI_PLATFORM else ""
+        return FILES_TEXT if _hervi(info) else ""
     except Exception:
         return ""
 
@@ -91,19 +94,12 @@ def make_renderer(contract: Contract, read_config: Callable[[], Mapping[str, Any
 
     def render(info: Mapping[str, Any]) -> str:
         try:
-            if str((info or {}).get("platform") or "").strip() != HERVI_PLATFORM:
+            if not _hervi(info):
                 return ""
-            try:
-                state, _why = toolset_state(read_config() or {})
-            except Exception:
-                state = "on"
-            if state == "off":
+            config = read_config() or {}
+            if not phone_tools_enabled(config) or toolset_state(config)[0] == "off":
                 return ""
-            try:
-                health_on = health.switch(read_config() or {})[0]
-            except Exception:
-                health_on = False
-            return sections[health_on]
+            return sections[health.switch(config)[0]]
         except Exception:
             return ""
 

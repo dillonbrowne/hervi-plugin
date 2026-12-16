@@ -19,8 +19,8 @@ from .contract import Contract, Tool
 
 TOOLSET = "hervi_phone"
 PLUGIN_NAME = "hervi"
-#: Hermes's dashboard chats take their tools from this platform's toolsets, whatever the chat's source.
-DASHBOARD_PLATFORM = "cli"
+#: Local GUI sessions inherit this toolset list unless the client selects its own.
+TOOLSET_PLATFORM = "cli"
 #: The tool-call limit is this much longer than the plugin's wait, so Hermes never cuts the wait short.
 TOOL_CALL_MARGIN_S = 30
 MAX_DETAIL = 200
@@ -75,6 +75,13 @@ def clean_arguments(contract: Contract, tool: Tool, arguments: Any) -> dict:
     return cleaned
 
 
+def phone_tools_enabled(config: Mapping[str, Any]) -> bool:
+    """An explicit opt-in for clients that implement the Hermes 1.x transport."""
+    from .push import switch_state
+
+    return switch_state(config, "phone_tools", "Phone tools")[0]
+
+
 def config_findings(config: Mapping[str, Any]) -> dict:
     """What the profile's config says about phone tools.
 
@@ -97,14 +104,14 @@ def plugin_enabled(config: Mapping[str, Any]) -> tuple:
 
 
 def toolset_state(config: Mapping[str, Any]) -> tuple:
-    """Whether dashboard chats get the `hervi_phone` toolset (mirrors Hermes's plugin toolset rules)."""
+    """Whether local chats get the `hervi_phone` toolset by default."""
     if TOOLSET in _names_in(_section(config, "agent").get("disabled_toolsets")):
         return "off", "agent.disabled_toolsets lists hervi_phone"
-    saved = _section(config, "platform_toolsets").get(DASHBOARD_PLATFORM)
+    saved = _section(config, "platform_toolsets").get(TOOLSET_PLATFORM)
     saved = saved if isinstance(saved, (list, str)) else None  # a string is an older `hermes config set` list
     if saved is not None and TOOLSET in _names_in(saved):
         return "on", "platform_toolsets.cli lists hervi_phone"
-    known = _names_in(_section(config, "known_plugin_toolsets").get(DASHBOARD_PLATFORM))
+    known = _names_in(_section(config, "known_plugin_toolsets").get(TOOLSET_PLATFORM))
     if saved is not None and TOOLSET in known:
         return "off", "a saved toolset list (platform_toolsets.cli) leaves hervi_phone out"
     return "default", "on by default; add hervi_phone to platform_toolsets.cli so a later save keeps it"
@@ -115,7 +122,7 @@ def isolation_problems(config: Mapping[str, Any]) -> list:
     problems = []
     isolation = str(_section(config, "plugins").get("isolation") or "in_process").strip().lower().replace("-", "_")
     if isolation == "host":
-        problems.append("plugins.isolation is host: plugins run in a separate process that can't reach the phone")
+        problems.append("plugins.isolation is host: the local session creator isn't available to the plugin")
     if _section(config, "dashboard").get("turn_isolation") is True:
         problems.append("dashboard.turn_isolation is on: chats run in a separate process that can't reach the phone")
     return problems

@@ -1,23 +1,4 @@
-"""Fakes of the Hermes internals the plugin touches, installed into `sys.modules` for one test.
-
-`FakeHermes` stands in for:
-
-- `tui_gateway.contracts.registry` (`SERVER_REQUESTS`, `server_request` that refuses a second declaration with
-  RuntimeError as `_declare` does, `validate_params` that reports unknown keys only), `.base` (`Result`,
-  `JsonValue`) and `.server_requests` (`ServerRequestParams` with `session_id`);
-- `tui_gateway.server_requests` (`send` checks the method is declared and the params' keys, records the request,
-  and answers through a scripted `responder`; `resolve_response`, `open_requests`);
-- `tui_gateway.server` (`_sessions`, whose chat has an `agent` with `session_id` and `_conversation_root_id()`,
-  and `_session_answering_clients` reading `answering`), present only when `dashboard=True`;
-- `gateway.session_context.get_session_env` (reads `session_env`);
-- `hermes_cli.config.load_config_readonly` (returns `config`), `hermes_cli.plugins_manifest.running_hermes_version`;
-- `hermes_cli.plugins_state.PluginState` (a real JSON file per plugin id under a temporary home, positional
-  arguments only, as the plugin must call it), `hermes_cli.plugin_host_http_auth.admitted_for_sensitive_route`
-  (reads `admit`, or the request's own `admitted`);
-- `agent.deadline.resolve_timeout` (reads `config["timeouts"]`, as Hermes does).
-
-Time is a `FakeClock`: `send` advances it by the scripted wait, so timeouts need no sleeping.
-"""
+"""Public Hermes plugin interfaces, an isolated profile, and a scripted client."""
 
 from __future__ import annotations
 
@@ -49,22 +30,20 @@ def make_pass(token: str = PUSH_TOKEN, exp: int = 1_815_552_000, environment: in
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
-#: The chat's top-level agent: its session id and its lineage root (a contract vector's chat id).
 AGENT_SESSION_ID = "20261112_090000_aaaaaa"
 ROOT_ID = "20261112_083416_19ab39"
+CLIENT = {"name": "hervi", "kind": "mobile"}
 
 
-class FakeAgent:
-    """The parts of an AIAgent the plugin reads."""
+def profile(**settings):
+    return {"plugins": {"enabled": ["hervi"], "entries": {"hervi": {"settings": {"phone_tools": True, **settings}}}},
+            "platform_toolsets": {"cli": ["clarify", "memory", "hervi_phone"]}}
 
-    def __init__(self, session_id: str = AGENT_SESSION_ID, root: Optional[str] = ROOT_ID,
-                 error: Optional[BaseException] = None):
-        self.session_id, self.root, self.error = session_id, root, error
 
-    def _conversation_root_id(self):
-        if self.error is not None:
-            raise self.error
-        return self.root
+class PluginClientRequestError(Exception):
+    def __init__(self, message, reason="failed"):
+        super().__init__(message)
+        self.reason = reason
 
 
 class FakePluginState:
@@ -114,25 +93,6 @@ class FakeClock:
         return self.now
 
 
-class Params:
-    model_config = {"extra": "forbid", "populate_by_name": True}
-
-
-class Result:
-    model_config = {"extra": "forbid"}
-
-
-class ServerRequestParams(Params):
-    session_id: str
-
-
-def declared_fields(cls: type) -> set:
-    names = set()
-    for klass in cls.__mro__:
-        names |= set(getattr(klass, "__annotations__", {}))
-    return names
-
-
 class Request:
     def __init__(self, number: int, method: str, sid: str, params: dict, timeout: Optional[float]):
         self.id = f"srq-{number:012x}"
@@ -142,32 +102,24 @@ class Request:
 class FakeHermes:
     """Installs the fakes on `install()`; `uninstall()` puts `sys.modules` back as it was."""
 
-    MODULES = ("tui_gateway", "tui_gateway.contracts", "tui_gateway.contracts.registry", "tui_gateway.contracts.base",
-               "tui_gateway.contracts.server_requests", "tui_gateway.server_requests", "tui_gateway.server",
-               "tui_gateway.session_transports", "gateway", "gateway.session_context", "hermes_cli",
-               "hermes_cli.config", "hermes_cli.plugins_manifest", "hermes_cli.plugins_state",
-               "hermes_cli.plugin_host_http_auth", "agent", "agent.deadline", "agent.tool_executor")
+    MODULES = ("gateway", "gateway.session_context", "hermes_cli", "hermes_cli.config", "hermes_cli.plugin_rpc",
+               "hermes_cli.version_info", "hermes_cli.plugin_session", "hermes_cli.plugins_state",
+               "tui_gateway", "tui_gateway.contracts", "tui_gateway.contracts.registry")
 
-    def __init__(self, *, dashboard: bool = True, version: str = "0.22.5"):
-        self.dashboard = dashboard
-        self.version = version
+    def __init__(self):
         self.clock = FakeClock()
         self.server_requests_table: dict = {}
-        self.agent = FakeAgent()
-        self.sessions: dict = {SID: {"source": "hervi", "session_key": "key-1", "agent": self.agent}}
-        #: `_session_answering_clients(sid)`: the clients attached to each chat that answer server requests.
-        self.answering: dict = {}
-        #: `admitted_for_sensitive_route`: None asks the request (`request.admitted`).
-        self.admit: Optional[bool] = None
+        self.source = "gui"
+        self.creator, self.submitter = dict(CLIENT), dict(CLIENT)
+        self.viewers = [dict(CLIENT)]
+        self.delegated, self.fork, self.origin = False, "", None
         self.home: Optional[Path] = None
-        self.session_env: dict = {"HERMES_UI_SESSION_ID": SID, "HERMES_SESSION_SOURCE": "hervi"}
-        self.config: dict = {"plugins": {"enabled": ["hervi"]},
-                             "platform_toolsets": {"cli": ["clarify", "memory", "hervi_phone"]}}
+        self.session_env = {"HERMES_SESSION_PLATFORM": "local", "HERMES_SESSION_CHAT_ID": SID,
+                            "HERMES_SESSION_ID": AGENT_SESSION_ID}
+        self.config = profile()
         self.sent: list = []
         #: `responder(request) -> (answer, seconds waited)`; the default never answers and waits out the deadline.
         self.responder: Callable[[Request], tuple] = lambda request: (None, request.timeout or 0)
-        self.declare_race = False
-        self.declare_error: Optional[BaseException] = None
         self.send_error: Optional[BaseException] = None
         self._saved: dict = {}
         self.modules: dict = {}
@@ -187,7 +139,7 @@ class FakeHermes:
         for name, module in self.modules.items():
             if name in without:
                 sys.modules[name] = None  # importing it fails, even where a real Hermes is importable
-            elif name != "tui_gateway.server" or self.dashboard:
+            else:
                 sys.modules[name] = module
         return self
 
@@ -208,138 +160,39 @@ class FakeHermes:
     def __exit__(self, *exc: Any) -> None:
         self.uninstall()
 
-    def set_dashboard(self, present: bool) -> None:
-        if present:
-            sys.modules["tui_gateway.server"] = self.modules["tui_gateway.server"]
-        else:
-            sys.modules.pop("tui_gateway.server", None)
-
-    # -- the fake modules -------------------------------------------------------------------------------------
-
     def _build(self) -> dict:
-        fake = self
-
-        def package(name: str) -> types.ModuleType:
-            module = types.ModuleType(name)
-            module.__path__ = []  # type: ignore[attr-defined]
-            return module
-
-        tui_gateway, contracts, gateway, hermes_cli, agent = (package(n) for n in (
-            "tui_gateway", "tui_gateway.contracts", "gateway", "hermes_cli", "agent"))
-
-        base = types.ModuleType("tui_gateway.contracts.base")
-        base.Params, base.Result, base.JsonValue = Params, Result, Any
-
-        contract_server_requests = types.ModuleType("tui_gateway.contracts.server_requests")
-        contract_server_requests.ServerRequestParams = ServerRequestParams
-
-        registry = types.ModuleType("tui_gateway.contracts.registry")
+        modules = {name: types.ModuleType(name) for name in self.MODULES}
+        for package in ("gateway", "hermes_cli", "tui_gateway", "tui_gateway.contracts"):
+            modules[package].__path__ = []
+        # A sentinel for old hosts. No production code needs this module.
+        registry = modules["tui_gateway.contracts.registry"]
         registry.SERVER_REQUESTS = self.server_requests_table
+        registry.server_request = lambda name, **kw: self.server_requests_table.update({name: kw})
+        modules["gateway.session_context"].get_session_env = self.session_env.get
+        modules["hermes_cli.config"].load_config_readonly = lambda: self.config
+        modules["hermes_cli.version_info"].hermes_user_agent = lambda: "hermes-cli/1.0.4"
+        modules["hermes_cli.plugins_state"].PluginState = FakePluginState
+        modules["hermes_cli.plugin_rpc"].PluginClientRequestError = PluginClientRequestError
+        self.session = modules["hermes_cli.plugin_session"]
+        self.session.session_source = lambda: self.source
+        self.session.session_client = lambda: self.creator
+        self.session.turn_client = lambda: self.submitter
+        self.session.turn_origin = lambda: self.origin
+        self.session.in_delegated_child = lambda: self.delegated
+        self.session.fork_origin = lambda: self.fork
+        self.session.session_viewers = lambda: self.viewers
+        return modules
 
-        class ServerRequestContract:
-            def __init__(self, name, params, result, doc=""):
-                self.name, self.params, self.result, self.doc = name, params, result, doc
-
-        def server_request(name, *, params, result, doc=""):
-            if fake.declare_error is not None:
-                raise fake.declare_error
-            if fake.declare_race:  # another profile home declared it between the check and this call
-                fake.server_requests_table[name] = ServerRequestContract(name, params, result, "other home")
-            if name in fake.server_requests_table:
-                raise RuntimeError(f"contract declared twice: {name}")
-            entry = ServerRequestContract(name, params, result, doc)
-            fake.server_requests_table[name] = entry
-            return entry
-
-        def validate_params(contract, params):
-            unknown = sorted(set(params) - declared_fields(contract.params))
-            if unknown:
-                return None, f"invalid params for {contract.name}: {unknown[0]}: Extra inputs are not permitted"
-            return params, None
-
-        registry.ServerRequestContract = ServerRequestContract
-        registry.server_request = server_request
-        registry.validate_params = validate_params
-
-        server_requests = types.ModuleType("tui_gateway.server_requests")
-
-        def send(method, sid, params, *, timeout, qids=None):
-            if method not in fake.server_requests_table:
-                raise RuntimeError(f"server request {method!r} has no contract in tui_gateway/contracts")
-            _, problem = validate_params(fake.server_requests_table[method], {"session_id": sid, **params})
-            if problem is not None:
-                raise ValueError(problem)
-            request = Request(len(fake.sent) + 1, method, sid, params, timeout)
-            fake.sent.append(request)
-            if fake.send_error is not None:
-                raise fake.send_error
-            answer, waited = fake.responder(request)
-            fake.clock.now += waited
-            return answer
-
-        server_requests.send = send
-        server_requests.resolve_response = lambda frame, transport=None: False
-        server_requests.open_requests = lambda sid: [
-            {"id": r.id, "method": r.method, "params": {"session_id": r.sid, **r.params}} for r in fake.sent]
-
-        def answering_clients(sid):
-            return list(fake.answering.get(sid, ()))
-
-        session_transports = types.ModuleType("tui_gateway.session_transports")
-        session_transports._session_answering_clients = answering_clients
-
-        server = types.ModuleType("tui_gateway.server")
-        server._sessions = self.sessions
-        server._session_answering_clients = answering_clients
-
-        session_context = types.ModuleType("gateway.session_context")
-        session_context.get_session_env = lambda name, default="": fake.session_env.get(name, default)
-
-        config = types.ModuleType("hermes_cli.config")
-        config.load_config_readonly = lambda: fake.config
-
-        manifest = types.ModuleType("hermes_cli.plugins_manifest")
-        manifest.running_hermes_version = lambda: fake.version
-
-        plugins_state = types.ModuleType("hermes_cli.plugins_state")
-        plugins_state.PluginState = FakePluginState
-
-        http_auth = types.ModuleType("hermes_cli.plugin_host_http_auth")
-
-        def admitted_for_sensitive_route(request):
-            if fake.admit is not None:
-                return fake.admit
-            return getattr(request, "admitted", False) is True
-
-        http_auth.admitted_for_sensitive_route = admitted_for_sensitive_route
-
-        deadline = types.ModuleType("agent.deadline")
-
-        def resolve_timeout(key, *, default, env_var=None):
-            section = fake.config.get("timeouts") or {}
-            value = section
-            for part in key.split("."):
-                value = value.get(part) if isinstance(value, dict) else None
-            raw = value if value is not None else default
-            if raw is None or float(raw) <= 0:
-                return None
-            return float(raw)
-
-        deadline.resolve_timeout = resolve_timeout
-
-        tool_executor = types.ModuleType("agent.tool_executor")
-
-        return {"tui_gateway": tui_gateway, "tui_gateway.contracts": contracts,
-                "tui_gateway.contracts.registry": registry, "tui_gateway.contracts.base": base,
-                "tui_gateway.contracts.server_requests": contract_server_requests,
-                "tui_gateway.server_requests": server_requests, "tui_gateway.server": server,
-                "tui_gateway.session_transports": session_transports,
-                "gateway": gateway, "gateway.session_context": session_context,
-                "hermes_cli": hermes_cli, "hermes_cli.config": config, "hermes_cli.plugins_manifest": manifest,
-                "hermes_cli.plugins_state": plugins_state, "hermes_cli.plugin_host_http_auth": http_auth,
-                "agent": agent, "agent.deadline": deadline, "agent.tool_executor": tool_executor}
-
-    # -- push -------------------------------------------------------------------------------------------------
+    def request_client(self, session_id, name, payload=None, *, timeout=60):
+        if self.send_error:
+            raise self.send_error
+        request = Request(len(self.sent), name, session_id, payload, timeout)
+        self.sent.append(request)
+        answer, waited = self.responder(request)
+        self.clock.now += waited
+        if answer is None:
+            raise PluginClientRequestError("no viewer answered", "unanswered")
+        return answer
 
     def push_on(self, relay: Optional[str] = None, **settings: Any) -> None:
         """Turns the profile's push switch on (and points it at `relay`)."""
@@ -349,10 +202,6 @@ class FakeHermes:
         if relay is not None:
             values["push_relay"] = relay
         values.update(settings)
-
-    def attach(self, sid: str = SID, clients: int = 1) -> None:
-        """`clients` answering clients attached to `sid` (0 detaches them)."""
-        self.answering[sid] = [object() for _ in range(clients)]
 
     # -- scripting answers ------------------------------------------------------------------------------------
 
@@ -368,7 +217,9 @@ class FakeHermes:
 class RecordingContext:
     """A `PluginContext` stand-in: records registrations, refuses a second prompt section as Hermes does."""
 
-    def __init__(self, settings: Optional[dict] = None):
+    def __init__(self, settings: Optional[dict] = None, hermes=None):
+        self.request_client = hermes.request_client if hermes else self.unexpected_request
+        self.rpcs = {}
         self.settings = dict(settings or {})
         self.tools: dict = {}
         self.sections: dict = {}
@@ -378,13 +229,19 @@ class RecordingContext:
         self.fail_tool: Optional[str] = None
         self.fail_hook: Optional[str] = None
 
+    def unexpected_request(self, *args, **kwargs):
+        raise AssertionError("unexpected request")
+
+    def register_rpc(self, name, handler):
+        self.rpcs[name] = handler
+
     def register_tool(self, name, toolset, schema, handler, check_fn=None, requires_env=None, is_async=False,
-                      description="", emoji="", override=False):
+                      description="", emoji="", override=False, default_platforms=()):
         self.calls.append(("register_tool", name))
         if name == self.fail_tool:
             raise ValueError(f"{name} collides")
         self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler, "check_fn": check_fn,
-                            "is_async": is_async, "description": description, "emoji": emoji, "override": override}
+                            "default_platforms": default_platforms, "is_async": is_async, "description": description, "emoji": emoji, "override": override}
 
     def register_system_prompt_section(self, id, content, *, position="after_memory", max_chars=4000):
         self.calls.append(("register_system_prompt_section", id))

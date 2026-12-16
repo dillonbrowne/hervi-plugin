@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 (2026-12-15)
+
+For Hermes `>=1.0.4,<1.1`, tested on 1.0.4 with a simulated mobile client. **The current App Store app uses a
+different protocol.** Keep [v0.4.2](https://github.com/dillonbrowne/hervi-plugin/tree/v0.4.2) for that app and
+Hermes 0.22.5 or 0.23.x. See [compatibility and installation](https://github.com/dillonbrowne/hervi-plugin#install).
+
+- Replaced the custom gateway request and private session lookups with `ctx.request_client`, public session helpers
+  and the built-in `plugin.request` envelope. No changes to Hermes's request table.
+- Phone tools are off by default. A compatible client must be present on the calling turn. Requests are live only:
+  no reconnect replay, offline phone-card alerts or retries after disconnect.
+- Replaced the dashboard push routes with six session-authorized `ctx.register_rpc` methods. Health and push remain
+  separate opt-ins. The status command reports the public API and required client protocol.
+
 ## 0.4.2 (2026-12-12)
 
 First standalone release of the Hervi plugin for Hermes, under the MIT License. Supports Hermes 0.22.5 and 0.23.x.

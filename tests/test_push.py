@@ -147,8 +147,7 @@ class SettingTests(PushTest):
 
 class DecideTests(PushTest):
     def chat(self, **changes):
-        values = {"dashboard": True, "sid": "a1b2", "found": True, "source": "hervi",
-                  "agent_session_id": "agent-1", "chat_id": "root-1", "answering": 0}
+        values = {"agent_session_id": "agent-1", "chat_id": "root-1", "viewers": 0}
         values.update(changes)
         return self.push.Chat(**values)
 
@@ -167,17 +166,12 @@ class DecideTests(PushTest):
             ("no kind (a password prompt)", self.decide(None), push.NO_KIND),
             ("an unknown kind", self.decide("alert"), push.NO_KIND),
             ("interrupted or failed", self.decide(finished=False), push.NOT_FINISHED),
-            ("not the dashboard", self.decide(chat=self.chat(dashboard=False)), push.NOT_DASHBOARD),
-            ("no sid", self.decide(chat=self.chat(sid="")), push.NO_CHAT),
-            ("an unknown chat", self.decide(chat=self.chat(found=False)), push.NO_CHAT),
-            ("another app's chat", self.decide(chat=self.chat(source="desktop")), push.NOT_HERVI),
-            ("a chat with no source", self.decide(chat=self.chat(source="")), push.NOT_HERVI),
+            ("not a verified chat", self.decide(chat=self.chat(chat_id="")), push.NOT_HERVI),
             ("a sub-agent", self.decide(session_id="child-1"), push.SUB_AGENT),
             ("no session id", self.decide(session_id=""), push.SUB_AGENT),
-            ("no chat id", self.decide(chat=self.chat(chat_id="")), push.NO_CHAT_ID),
-            ("can't tell", self.decide(chat=self.chat(answering=None)), push.CANT_TELL),
-            ("attached", self.decide(chat=self.chat(answering=1)), push.ATTACHED),
-            ("two attached", self.decide(chat=self.chat(answering=2)), push.ATTACHED),
+            ("can't tell", self.decide(chat=self.chat(viewers=None)), push.CANT_TELL),
+            ("attached", self.decide(chat=self.chat(viewers=1)), push.ATTACHED),
+            ("two attached", self.decide(chat=self.chat(viewers=2)), push.ATTACHED),
             ("push off", self.decide(push_on=False), push.PUSH_OFF),
             ("no relay", self.decide(relay_ok=False), push.NO_RELAY),
             ("no devices", self.decide(devices=0), push.NO_DEVICES),
@@ -186,8 +180,8 @@ class DecideTests(PushTest):
             with self.subTest(name):
                 self.assertEqual(decision, push.Decision(False, reason))
 
-    def test_no_session_check_for_a_phone_tool_card(self):
-        self.assertTrue(self.decide("approval", session_id=None).send)
+    def test_an_approval_requires_a_bound_session(self):
+        self.assertFalse(self.decide("approval", session_id=None).send)
 
     def test_devices_are_counted_last_and_lazily(self):
         counted = []
@@ -196,7 +190,7 @@ class DecideTests(PushTest):
             counted.append(1)
             return 2
 
-        self.assertFalse(self.decide(chat=self.chat(answering=1), devices=devices).send)
+        self.assertFalse(self.decide(chat=self.chat(viewers=1), devices=devices).send)
         self.assertEqual(counted, [])
         self.assertTrue(self.decide(devices=devices).send)
         self.assertEqual(counted, [1])

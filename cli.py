@@ -1,7 +1,7 @@
 """`hermes -p <profile> hervi status` and `hermes -p <profile> hervi push test`.
 
 `status` says whether phone tools can work for this profile, in plain text: the plugin and contract versions, the
-Hermes version, the internals probe, whether `hervi.phone_tool` is declared in this process, the profile's plugin
+Hermes version, the public API probe, the required client protocol, the profile's plugin
 and toolset config, the isolation modes that would break phone tools, and the wait the plugin uses; then push:
 the switch, the relay's host, how many phones are registered and the last push's outcome. It prints no secrets:
 only the config keys it checks, never a token, key, tag or device id. Exit status 0 when nothing blocks phone
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from . import health, push
-from .checks import config_findings, effective_timeout
+from .checks import config_findings, effective_timeout, phone_tools_enabled
 from .contract import Contract
 
 MANIFEST = Path(__file__).resolve().parent / "plugin.yaml"
@@ -88,7 +88,7 @@ def make_command(collect: Callable[[], dict], output: Callable[[str], None] = pr
 
 def facts(contract: Optional[Contract], *, contract_problem: str = "", probe: Any = None,
           config: Optional[Mapping] = None, configured_timeout: Any = None, tool_call_cap: Optional[float] = None,
-          method_registered: bool = False, version: str = "unknown", push_facts: Optional[dict] = None) -> dict:
+          version: str = "unknown", push_facts: Optional[dict] = None) -> dict:
     """Everything `status` reports, as plain data (no config values beyond the keys it checks). `push_facts`
     comes from `push_status`."""
     findings = config_findings(config or {})
@@ -98,7 +98,7 @@ def facts(contract: Optional[Contract], *, contract_problem: str = "", probe: An
     if contract is None:
         problems.append(f"The plugin's contract can't be read: {contract_problem}")
     if probe is None or not getattr(probe, "ok", False):
-        missing = getattr(probe, "missing", "") or "its internals"
+        missing = getattr(probe, "missing", "") or "the plugin API"
         problems.append(f"This Hermes ({version}) lacks {missing}, which the plugin needs: phone tools are off")
     if not enabled:
         problems.append(f"The plugin isn't enabled for this profile ({enabled_why}): "
@@ -117,9 +117,10 @@ def facts(contract: Optional[Contract], *, contract_problem: str = "", probe: An
                    "requires_hermes": manifest_field("requires_hermes")},
         "contract": {"schema_version": contract.schema_version, "method": contract.method,
                      "toolset": contract.toolset, "tools": list(contract.tool_names)} if contract else None,
-        "hermes": {"version": version, "internals": "ok" if getattr(probe, "ok", False) else
+        "hermes": {"version": version, "plugin_api": "ok" if getattr(probe, "ok", False) else
                    f"missing {getattr(probe, 'missing', '') or 'unknown'}"},
-        "method_declared_here": bool(method_registered),
+        "transport": {"method": "plugin.request", "plugin": "hervi", "name": "phone_tool"},
+        "phone_tools": phone_tools_enabled(config or {}) and bool(getattr(probe, "ok", False)),
         "plugin_enabled": {"enabled": enabled, "why": enabled_why},
         "toolset": {"state": toolset, "why": toolset_why},
         "isolation": findings["isolation"],
@@ -137,7 +138,7 @@ def facts(contract: Optional[Contract], *, contract_problem: str = "", probe: An
 def push_status(contract: Optional[push.PushContract], config: Optional[Mapping], registry: Any = None, *,
                 problem: str = "", probe: Any = None, clock: Callable[[], float] = time.time) -> dict:
     """The push part of `status`: the switch, the relay's host (never its full address), the phones registered,
-    the last push, and notes. `registry` None means the phones weren't looked up (the dashboard's self-check)."""
+    the last push, and notes. `registry` None means the phones weren't looked up (the startup self-check)."""
     if contract is None:
         return {"available": False, "setting": "off", "why": "", "relay": None, "phones": None, "last": None,
                 "warnings": [f"Push can't work: the plugin's push contract can't be read ({problem})"]}
@@ -146,7 +147,7 @@ def push_status(contract: Optional[push.PushContract], config: Optional[Mapping]
     target = push.relay(config, contract)
     warnings = []
     if on and probe is not None and not getattr(probe, "ok", False):
-        warnings.append(f"This Hermes lacks {getattr(probe, 'missing', '') or 'an internal'}, which push needs: "
+        warnings.append(f"This Hermes lacks {getattr(probe, 'missing', '') or 'a public API'}, which push needs: "
                         "no notifications go out")
     if target.problem:
         warnings.append(f"{target.problem}" + (": no notifications go out" if on else ""))
@@ -219,9 +220,9 @@ def report(facts: Mapping) -> list:
     lines = [f"Hervi plugin {plugin['version'] or '?'}" + (f" ({'; '.join(versions)})" if versions else "")]
     rows = [
         ("Hermes", f"{facts['hermes']['version']} (this plugin supports {plugin['requires_hermes'] or '?'})"),
-        ("Internals", facts["hermes"]["internals"]),
-        ("Server request", "hervi.phone_tool is declared in this process" if facts["method_declared_here"] else
-         "hervi.phone_tool isn't declared in this process"),
+        ("Plugin API", facts["hermes"]["plugin_api"]),
+        ("Server request", "plugin.request (hervi / phone_tool); requires a compatible mobile client"),
+        ("Phone tools", "on" if facts["phone_tools"] else "off (plugins.entries.hervi.settings.phone_tools)"),
         ("Plugin", ("enabled" if facts["plugin_enabled"]["enabled"] else "not enabled")
          + f" ({facts['plugin_enabled']['why']})"),
         ("Toolset", f"{facts['toolset']['state']} ({facts['toolset']['why']})"),
@@ -243,8 +244,8 @@ def report(facts: Mapping) -> list:
     if facts["warnings"] or facts["notes"]:
         lines += ["", "Notes:"] + [f"  - {note}" for note in facts["warnings"] + facts["notes"]]
     lines.append("")
-    lines.append("Ready: restart the dashboard (hermes serve), then start a new chat in the Hervi app."
-                 if facts["ready"] else "Not ready: fix the problems above, then restart the dashboard (hermes serve).")
+    lines.append("Profile ready. Client not checked. The current App Store build needs plugin 0.4.2."
+                 if facts["ready"] else "Not ready: fix the problems above, then restart the gateway.")
     return lines
 
 

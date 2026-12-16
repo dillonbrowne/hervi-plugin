@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import bridge, push
+from .checks import phone_tools_enabled
 
 SETTING = "plugins.entries.hervi.settings.health"
 #: The contract's `family` of the Apple Health tools.
@@ -28,7 +29,8 @@ def switch(config: Any) -> tuple:
 
 
 def tools_available() -> bool:
-    """The Health tools' `check_fn`: the dashboard process, and the setting on. Hermes caches the answer
+    """The Health tools' `check_fn`: both profile switches on. Hermes caches the answer
     briefly (30 s, plus a 60 s grace for a flaky read), so turning the setting off can leave the tools listed for up to
     about 90 seconds; the handler still refuses meanwhile."""
-    return bridge.in_dashboard_process() and switch(bridge.read_config())[0]
+    config = bridge.read_config()
+    return phone_tools_enabled(config) and switch(config)[0]

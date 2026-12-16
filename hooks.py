@@ -2,8 +2,7 @@
 
 Hermes calls `on_session_end` when a turn ends (a reply, when it completed and wasn't interrupted) and
 `on_human_input_request` right before the agent waits for the person (`approval` notifies as approval, `clarify`
-as question; a password prompt or any other kind never notifies). `tools.py` calls `phone_tool_waiting` just
-before a phone-tool card goes to the phone (an approval, for as long as the card waits).
+as question; a password prompt or any other kind never notifies). Phone cards are live-only.
 
 Each one only decides (`push.decide`, from what `bridge.push_chat` sees, the profile's settings and its device
 registry) and queues one job per phone for `relay.Worker`, under a copy of the caller's context: it never sends,
@@ -39,31 +38,24 @@ def on_human_input_request(**kwargs: Any) -> None:
     notify(push.INPUT_KINDS.get(_text(kwargs.get("kind"))), session_id=_text(kwargs.get("session_id")))
 
 
-def phone_tool_waiting(timeout_s: Any, *, bridge: Any = default_bridge) -> None:
-    """A phone-tool card is about to wait `timeout_s` seconds for the person (from `tools.py`)."""
-    notify("approval", session_id=None, ttl_s=timeout_s, bridge=bridge)
-
-
-def notify(kind: Optional[str], *, session_id: Optional[str] = None, finished: bool = True, ttl_s: Any = None,
+def notify(kind: Optional[str], *, session_id: str, finished: bool = True,
            bridge: Any = default_bridge) -> push.Decision:
     """Decides and queues; returns the decision. Never raises."""
     try:
-        return _notify(kind, session_id, finished, ttl_s, bridge)
+        return _notify(kind, session_id, finished, bridge)
     except Exception as error:
         logger.warning("Hervi push %s: internal error %s", kind or "-", relay._where(error))
         return push.Decision(False, "internal error")
 
 
-def _notify(kind: Optional[str], session_id: Optional[str], finished: bool, ttl_s: Any,
-            bridge: Any) -> push.Decision:
+def _notify(kind: Optional[str], session_id: str, finished: bool, bridge: Any) -> push.Decision:
     if kind not in push.KINDS or not finished:  # the cheap gates first: no Hermes lookups at all
         return _skip(kind, push.decide(kind, push.Chat(), push_on=False, relay_ok=False, devices=0,
                                        finished=finished))
     contract = push.bundled()
     chat = bridge.push_chat()
-    if chat.found and chat.answering is None:
-        _warn_once("answering", "Hervi push is off: this Hermes can't tell whether an app is attached to a chat "
-                                "(_session_answering_clients is missing)")
+    if chat.chat_id and chat.viewers is None:
+        _warn_once("viewers", "Hervi push is off: this Hermes can't tell whether an app is attached to a chat")
     config = bridge.read_config()
     push_on, _why = push.switch(config)
     target = push.relay(config, contract)
@@ -80,7 +72,7 @@ def _notify(kind: Optional[str], session_id: Optional[str], finished: bool, ttl_
         _warn_once("relay", f"Hervi push is off: {target.problem}")
     if not decision.send:
         return _skip(kind, decision)
-    jobs = push.build_jobs(contract, devices(), kind, chat.chat_id, contract.ttl(kind, ttl_s), target.notify_url)
+    jobs = push.build_jobs(contract, devices(), kind, chat.chat_id, contract.ttl(kind), target.notify_url)
     debouncer = _debounce(contract)
     worker = relay.worker()
     queued = 0

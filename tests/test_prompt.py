@@ -64,24 +64,30 @@ class PromptTests(PluginTest):
 
     def test_it_renders_only_in_hervi_chats(self):
         render = self.renderer()
-        self.assertEqual(render({"platform": "hervi", "session_id": "s", "model": "m"}), EXPECTED)
-        for platform in ("cli", "tui", "desktop", "telegram", "", None):
+        self.assertEqual(render({"platform": "desktop", "client": "hervi", "session_id": "s", "model": "m"}), EXPECTED)
+        for platform in ("cli", "tui", "desktop", "hervi", "telegram", "", None):
             with self.subTest(platform=platform):
                 self.assertEqual(render({"platform": platform}), "")
         self.assertEqual(render({}), "")
         self.assertEqual(render(None), "")
 
     def test_it_stays_out_when_the_profile_switched_the_toolset_off(self):
-        self.hermes.config = {"agent": {"disabled_toolsets": ["hervi_phone"]}}
-        self.assertEqual(self.renderer()({"platform": "hervi"}), "")
-        self.hermes.config = {"platform_toolsets": {"cli": ["clarify"]}}  # on by default
-        self.assertEqual(self.renderer()({"platform": "hervi"}), EXPECTED)
+        self.hermes.config.update({"agent": {"disabled_toolsets": ["hervi_phone"]}})
+        self.assertEqual(self.renderer()({"platform": "desktop", "client": "hervi"}), "")
+        self.hermes.config.pop("agent")
+        self.assertEqual(self.renderer()({"platform": "desktop", "client": "hervi"}), EXPECTED)
 
-    def test_a_config_it_cannot_read_still_renders(self):
+    def test_a_config_it_cannot_read_never_advertises_phone_tools(self):
         def broken():
             raise OSError("unreadable")
         render = self.plugin.prompt.make_renderer(self.contract, broken)
-        self.assertEqual(render({"platform": "hervi"}), EXPECTED)
+        self.assertEqual(render({"platform": "desktop", "client": "hervi"}), "")
+
+    def test_the_default_profile_keeps_only_the_file_note(self):
+        self.hermes.config = {}
+        info = {"platform": "desktop", "client": "hervi"}
+        self.assertEqual(self.renderer()(info), "")
+        self.assertEqual(self.plugin.prompt.render_files(info), FILES)
 
     def test_it_names_every_tool_that_is_offered(self):
         text = self.plugin.prompt.text(self.contract)
@@ -93,20 +99,20 @@ class PromptTests(PluginTest):
 
     def test_the_prompt_names_health_only_while_it_is_on(self):
         render = self.renderer()
-        off = render({"platform": "hervi"})
+        off = render({"platform": "desktop", "client": "hervi"})
         self.assertEqual(off, EXPECTED)
         self.assertNotIn("Health", off)
         self.assertNotIn("hervi_health", off)
-        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"health": True}}}}}
-        on = render({"platform": "hervi"})
+        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"phone_tools": True, "health": True}}}}}
+        on = render({"platform": "desktop", "client": "hervi"})
         marker = "Tools (if they aren't listed"
         self.assertIn(HEALTH + marker, on)
         self.assertEqual(on, EXPECTED.replace(marker, HEALTH + marker)
                          .replace("hervi_location_get.", ", ".join(self.contract.tool_names[6:]) + "."))
         self.assertIn("hervi_health_sleep", on)
         self.assertEqual(render({"platform": "cli"}), "")
-        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"health": "maybe"}}}}}
-        self.assertEqual(render({"platform": "hervi"}), EXPECTED)
+        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"phone_tools": True, "health": "maybe"}}}}}
+        self.assertEqual(render({"platform": "desktop", "client": "hervi"}), EXPECTED)
 
     def test_the_section_with_health_stays_within_hermes_limit(self):
         text = self.plugin.prompt.text(self.contract, health_on=True)
@@ -125,8 +131,8 @@ class FilesNoteTests(PluginTest):
 
     def test_it_renders_only_in_hervi_chats(self):
         render = self.plugin.prompt.render_files
-        self.assertEqual(render({"platform": "hervi", "session_id": "s", "model": "m"}), FILES)
-        for platform in ("cli", "tui", "desktop", "telegram", "", None):
+        self.assertEqual(render({"platform": "desktop", "client": "hervi", "session_id": "s", "model": "m"}), FILES)
+        for platform in ("cli", "tui", "desktop", "hervi", "telegram", "", None):
             with self.subTest(platform=platform):
                 self.assertEqual(render({"platform": platform}), "")
         self.assertEqual(render({}), "")

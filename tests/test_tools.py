@@ -1,12 +1,10 @@
-"""The tool handlers end to end over fake internals: every guard, every outcome, the request, the logs."""
+"""The tool handlers end to end over the public API fakes: every guard, every outcome, the request, the logs."""
 
 from __future__ import annotations
 
 import json
-import os
 import time
 import unittest
-from unittest import mock
 
 try:
     from .support import SID, PluginTest
@@ -31,7 +29,7 @@ class RequestTests(PluginTest):
         self.call("hervi_reminders_add", {"title": " Call Grandma ", "day": "today", "time": "16:15", "list": None})
         request = self.hermes.sent[0]
         params = request.params
-        self.assertEqual(request.method, "hervi.phone_tool")
+        self.assertEqual(request.method, "phone_tool")
         self.assertEqual(request.sid, SID)
         self.assertEqual(set(params), {"schema", "call_id", "tool", "arguments", "timeout_s", "expires_at"})
         self.assertEqual(params["schema"], 1)
@@ -52,7 +50,7 @@ class RequestTests(PluginTest):
         self.hermes.settle_early()
         for setting, expected in ((60, 60), (2, 10), (1000, 300), ("soon", 300)):
             with self.subTest(setting=setting):
-                ctx = type(self.ctx)(settings={"timeout_s": setting})
+                ctx = type(self.ctx)(hermes=self.hermes, settings={"timeout_s": setting})
                 self.call("hervi_location_get", ctx=ctx)
                 self.assertEqual(self.hermes.sent[-1].params["timeout_s"], expected)
                 self.assertEqual(self.hermes.sent[-1].timeout, expected)
@@ -71,7 +69,7 @@ class RequestTests(PluginTest):
 
 class OutcomeTests(PluginTest):
     def test_every_contract_example_reaches_the_model_as_written(self):
-        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"health": True}}}}}
+        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"phone_tools": True, "health": True}}}}}
         for tool, example in self.examples():
             with self.subTest(tool=tool, example=example["name"]):
                 self.hermes.answer_with(answering(example["answer"]))
@@ -121,31 +119,23 @@ class GuardTests(PluginTest):
                                   "message": self.contract.errors["not_available"].message})
         self.assertEqual(self.hermes.sent, [], "nothing may reach a phone")
 
-    def test_turn_isolation(self):
-        with mock.patch.dict(os.environ, {"HERMES_COMPUTE_HOST_CHILD": "1"}):
-            self.assertNotAvailable()
-
-    def test_the_plugin_host(self):
-        with mock.patch.dict(os.environ, {"HERMES_PLUGIN_HOST_PROCESS": "1"}):
-            self.assertNotAvailable()
-
-    def test_not_the_dashboard(self):
-        self.register()
-        self.hermes.set_dashboard(False)
+    def test_isolated_or_unbound_turns_have_no_local_client(self):
+        self.hermes.creator = None
         self.assertNotAvailable()
 
-    def test_no_chat_or_an_unknown_chat(self):
-        self.hermes.session_env.pop("HERMES_UI_SESSION_ID")
+    def test_no_local_chat(self):
+        self.hermes.session_env.pop("HERMES_SESSION_CHAT_ID")
         self.assertNotAvailable()
-        self.hermes.session_env["HERMES_UI_SESSION_ID"] = "00000000"
+        self.hermes.session_env["HERMES_SESSION_CHAT_ID"] = SID
+        self.hermes.session_env["HERMES_SESSION_PLATFORM"] = "telegram"
         self.assertNotAvailable()
 
     def test_a_chat_from_another_app(self):
-        self.hermes.sessions[SID]["source"] = "desktop"
+        self.hermes.source = "desktop"
         self.assertNotAvailable("hervi_reminders_add", {"title": "Call Grandma"})
 
     def test_the_guard_comes_before_the_argument_check(self):
-        self.hermes.sessions[SID]["source"] = "telegram"
+        self.hermes.source = "telegram"
         self.assertNotAvailable("hervi_reminders_add", {"nonsense": 1})
 
 
@@ -173,7 +163,7 @@ class HealthTests(PluginTest):
         self.assertNotIn("hervi_health_cycle", self.logs.text)
 
     def test_a_health_call_with_the_setting_on_goes_to_the_phone(self):
-        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"health": "on"}}}}}
+        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"phone_tools": True, "health": "on"}}}}}
         self.hermes.settle_early()
         self.call("hervi_health_sleep", {"count": 3})
         self.assertEqual(self.hermes.sent[0].params["tool"], "hervi_health_sleep")
@@ -210,7 +200,7 @@ class LogTests(PluginTest):
                 self.hermes.settle_early()
             self.call(tool, arguments)
         self.call("hervi_calendar_add", {"title": "Book club 0042", "day": "Zanzibar Street"})  # invalid
-        self.hermes.sessions[SID]["source"] = "desktop"
+        self.hermes.source = "desktop"
         self.call("hervi_weather_get", {"place": "Atlantis-9"})  # refused
         text = self.logs.text
         for value in self.VALUES:
@@ -225,7 +215,7 @@ class LogTests(PluginTest):
         self.assertNotRegex(text, r"[0-9a-f]{32}")
 
     def test_a_health_call_logs_its_family_not_its_area(self):
-        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"health": True}}}}}
+        self.hermes.config = {"plugins": {"entries": {"hervi": {"settings": {"phone_tools": True, "health": True}}}}}
         self.hermes.settle_early()
         self.call("hervi_health_sleep", {"end_day": "2026-11-13", "count": 5})
         text = self.logs.text

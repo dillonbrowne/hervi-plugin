@@ -2,11 +2,10 @@
 
 A handler (`handler(args, **kwargs) -> str`, never raises):
 
-1. checks the call runs in a Hervi chat on the dashboard (`bridge.current_turn`), else `not_available`;
+1. checks the call runs in a foreground Hervi turn with a single viewer, else `not_available`;
 2. checks the arguments against the contract (`checks.clean_arguments`), else `invalid_arguments`;
-3. sends `hervi.phone_tool {schema, call_id, tool, arguments, timeout_s, expires_at}` and waits (`bridge.ask`),
-   first queuing an `approval` push when no app is attached to the chat (`hooks.phone_tool_waiting`; it never
-   raises and never waits);
+3. asks the viewer via `ctx.request_client` and waits. Hermes does not replay a request, so there is no
+   notification for a card an offline viewer cannot receive;
 4. returns the model result for what came back (`results`): the phone's answer, `no_answer` when nothing came by
    the deadline, `not_delivered` when the request settled early with nothing (an interrupt, an error frame from an
    app that doesn't know the method, or no client that answers requests).
@@ -25,9 +24,8 @@ from typing import Any, Callable, Optional
 
 from . import bridge as default_bridge
 from . import health
-from . import hooks as default_hooks
 from . import results
-from .checks import ArgumentProblem, clean_arguments
+from .checks import ArgumentProblem, clean_arguments, phone_tools_enabled
 from .contract import Contract, Tool
 
 logger = logging.getLogger("hermes_plugins.hervi")
@@ -36,8 +34,13 @@ logger = logging.getLogger("hermes_plugins.hervi")
 DEADLINE_SLACK_S = 1.0
 
 
-def make_handler(contract: Contract, tool: Tool, timeout: Callable[[], int], *, bridge: Any = default_bridge,
-                 clock: Callable[[], float] = time.time, hooks: Any = default_hooks) -> Callable[..., str]:
+def available() -> bool:
+    # Hermes caches check_fn per profile, not per chat. Verify the actual client in the handler.
+    return phone_tools_enabled(default_bridge.read_config())
+
+
+def make_handler(contract: Contract, tool: Tool, timeout: Callable[[], int], request_client: Callable, *,
+                 bridge: Any = default_bridge, clock: Callable[[], float] = time.time) -> Callable[..., str]:
     """The handler for `tool`. `timeout()` gives the wait in seconds at call time (config can change)."""
 
     def handler(args: Optional[dict] = None, **_kwargs: Any) -> str:
@@ -46,12 +49,16 @@ def make_handler(contract: Contract, tool: Tool, timeout: Callable[[], int], *, 
         started = time.monotonic()
         sid = ""
         try:
+            config = bridge.read_config()
+            if not phone_tools_enabled(config):
+                _log(tool, call_id, "", "phone tools are off for this profile", 0.0, keys)
+                return results.render(results.error(contract, results.NOT_A_HERVI_CHAT))
             turn = bridge.current_turn()
             sid = turn.sid
             if turn.refusal:
                 _log(tool, call_id, sid, f"not available: {turn.refusal}", 0.0, keys)
                 return results.render(results.error(contract, results.NOT_A_HERVI_CHAT))
-            if tool.family == health.FAMILY and not health.switch(bridge.read_config())[0]:
+            if tool.family == health.FAMILY and not health.switch(config)[0]:
                 _log(tool, call_id, sid, "health is off for this profile", 0.0, keys)
                 return results.render(results.error(contract, results.HEALTH_OFF))
             try:
@@ -63,8 +70,7 @@ def make_handler(contract: Contract, tool: Tool, timeout: Callable[[], int], *, 
             params = {"schema": contract.schema_version, "call_id": call_id, "tool": tool.name,
                       "arguments": arguments, "timeout_s": seconds,
                       "expires_at": round(clock() + seconds, 3)}
-            hooks.phone_tool_waiting(seconds, bridge=bridge)
-            answer, waited = bridge.ask(turn.sid, params, seconds)
+            answer, waited = bridge.ask(request_client, turn.sid, params, seconds)
             if answer is not None:
                 model_result, outcome = results.from_answer(contract, tool, answer, call_id)
             elif waited >= seconds - DEADLINE_SLACK_S:

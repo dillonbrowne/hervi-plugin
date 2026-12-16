@@ -1,46 +1,24 @@
-"""The push routes (routes.py) and their FastAPI glue (dashboard/plugin_api.py, over a minimal fake FastAPI):
-the admission, the schemas, the size limit, the switch, and what's stored."""
+"""Push RPCs: session admission, strict schemas, size limits, switches and state."""
 
 from __future__ import annotations
 
-import asyncio
-import importlib.util
 import json
-import sys
-import types
 import unittest
 from unittest import mock
 
 try:
     from . import fakes
     from .fake_relay import CHALLENGE, FakeRelay, PASS
-    from .support import PLUGIN, PluginTest
+    from .support import PluginTest
     from .test_hooks import DEVICE, KEY, TOKEN
 except ImportError:
     import fakes  # type: ignore[no-redef]
     from fake_relay import CHALLENGE, FakeRelay, PASS  # type: ignore[no-redef]
-    from support import PLUGIN, PluginTest  # type: ignore[no-redef]
+    from support import PluginTest  # type: ignore[no-redef]
     from test_hooks import DEVICE, KEY, TOKEN  # type: ignore[no-redef]
 
 REGISTRATION = {"device_id": DEVICE, "token": TOKEN, "environment": "production", "key": KEY,
                 "app_version": "1.2 (420)"}
-
-
-class Request:
-    """The parts of a starlette Request the glue and the fake guard read."""
-
-    def __init__(self, body: bytes = b"", admitted: bool = True, headers: dict = None, chunk: int = 512):
-        self.admitted = admitted
-        self._body = body
-        self._chunk = chunk
-        self.headers = {"content-length": str(len(body)), **(headers or {})}
-        self.read = 0
-
-    async def stream(self):
-        for start in range(0, len(self._body), self._chunk):
-            piece = self._body[start:start + self._chunk]
-            self.read += len(piece)
-            yield piece
 
 
 def encode(value) -> bytes:
@@ -53,9 +31,9 @@ class RouteTest(PluginTest):
         self.routes = self.plugin.routes
         self.push = self.plugin.push
 
-    def serve(self, route, value=None, *, body=None, admitted=True):
+    def serve(self, route, value=None, *, body=None):
         body = encode(value) if body is None else body
-        status, payload = self.routes.serve(route, body, Request(body, admitted))
+        status, payload = self.routes.serve(route, body)
         if status == 200:
             schema = self.push.bundled().route(route)["response"]
             self.assertTrue(self.push.bundled().valid(schema, payload), payload)
@@ -198,7 +176,7 @@ class ForwardingTests(PassRouteTest):
                 self.assertEqual(len(self.relay.requests), before + 1, "16384 bytes reach the relay")
                 self.assertEqual(self.serve(route, body=padded(value, limit + 1)), (400, {"detail": "invalid"}))
                 self.assertEqual(len(self.relay.requests), before + 1, "16385 never does")
-        self.assertEqual(self.routes.serve("attest", None, Request(admitted=True)), (400, {"detail": "invalid"}))
+        self.assertEqual(self.routes.serve("attest", None), (400, {"detail": "invalid"}))
 
     def test_requests_the_schema_refuses_never_reach_the_relay(self):
         for route, value in (("challenge", {"x": 1}), ("attest", {**ATTEST, "key_id": "short"}),
@@ -268,21 +246,24 @@ class InvalidTests(RouteTest):
         limit = self.push.bundled().limits.max_route_body_bytes
         padded = encode({"device_id": DEVICE}) + b" " * limit
         self.assertEqual(self.serve("status", body=padded), (400, {"detail": "invalid"}))
-        self.assertEqual(self.routes.serve("status", None, Request(admitted=True)), (400, {"detail": "invalid"}))
+        self.assertEqual(self.routes.serve("status", None), (400, {"detail": "invalid"}))
 
     def test_an_unknown_route(self):
         self.assertEqual(self.serve("delete", {"device_id": DEVICE}), (400, {"detail": "invalid"}))
 
 
 class GuardTests(RouteTest):
-    def test_a_request_the_dashboard_s_guard_refuses(self):
+    def test_only_the_host_authorized_session_can_register_a_device(self):
         self.hermes.push_on()
-        self.assertEqual(self.serve("register", REGISTRATION, admitted=False), (401, {"detail": "Unauthorized"}))
-        self.assertEqual(self.registry().count(), 0)
-
-    def test_no_guard_means_no_admission(self):
-        sys.modules["hermes_cli.plugin_host_http_auth"] = None
-        self.assertEqual(self.serve("status", {"device_id": DEVICE})[0], 401)
+        register = self.register().rpcs["push.register"]
+        params = {"session_id": "s", "body": REGISTRATION}
+        for sid in (None, "", " ", 1, "another-chat"):
+            with self.subTest(session_id=sid):
+                result = register(params, session_id=sid)
+                self.assertIn(result["code"], (400, 401))
+                self.assertEqual(self.registry().count(), 0)
+        self.assertEqual(register(params, session_id="s")["code"], 200)
+        self.assertEqual(self.registry().count(), 1)
 
     def test_anything_unexpected_is_unavailable(self):
         state = self.plugin.bridge.plugin_state()
@@ -307,131 +288,35 @@ class LogTests(RouteTest):
             self.assertNotIn(secret, text)
 
 
-# -- dashboard/plugin_api.py ------------------------------------------------------------------------------------
+class RpcTests(RouteTest):
+    def test_six_scoped_methods(self):
+        ctx = self.register()
+        self.assertEqual(set(ctx.rpcs), {"push." + route for route in self.push.ROUTES})
+        for name, rpc in ctx.rpcs.items():
+            with self.subTest(method=name):
+                self.assertEqual(rpc({"body": {}}, session_id=None)["code"], 401)
+                for malformed in (None, {}, {"body": {}, "extra": "x"}, {"body": []}, {"body": {"x": float("nan")}},
+                                  {"body": {"padding": "x" * 18000}}):
+                    params = {"session_id": "s", **malformed} if malformed is not None else None
+                    self.assertEqual(rpc(params, session_id="s")["code"], 400)
+        self.assertEqual(self.registry().count(), 0)
 
-class FakeRouter:
-    def __init__(self):
-        self.routes: dict = {}
+    def test_registered_rpc_uses_the_same_contract_and_honors_the_profile_switch(self):
+        rpcs = self.register().rpcs
 
-    def post(self, path):
-        def decorate(function):
-            self.routes[path] = function
-            return function
-        return decorate
+        def invoke(name, body):
+            result = rpcs["push." + name]({"session_id": "s", "body": body}, session_id="s", future=True)
+            self.assertEqual(result["code"], 200)
+            return result["body"]
 
-
-class FakeJSONResponse:
-    def __init__(self, content, status_code=200):
-        self.content, self.status_code = content, status_code
-
-
-def fake_fastapi() -> dict:
-    fastapi = types.ModuleType("fastapi")
-    fastapi.APIRouter = FakeRouter
-    fastapi.Request = Request
-    responses = types.ModuleType("fastapi.responses")
-    responses.JSONResponse = FakeJSONResponse
-    concurrency = types.ModuleType("fastapi.concurrency")
-
-    async def run_in_threadpool(function, *args, **kwargs):
-        return function(*args, **kwargs)
-
-    concurrency.run_in_threadpool = run_in_threadpool
-    return {"fastapi": fastapi, "fastapi.responses": responses, "fastapi.concurrency": concurrency}
-
-
-class PluginApiTests(RouteTest):
-    def setUp(self) -> None:
-        super().setUp()
-        saved = {name: sys.modules.get(name) for name in fake_fastapi()}
-        sys.modules.update(fake_fastapi())
-
-        def restore():
-            for name, module in saved.items():
-                if module is None:
-                    sys.modules.pop(name, None)
-                else:
-                    sys.modules[name] = module
-
-        self.addCleanup(restore)
-        name = "hermes_dashboard_plugin_hervi"  # what Hermes names it
-        spec = importlib.util.spec_from_file_location(name, PLUGIN / "dashboard" / "plugin_api.py")
-        self.api = importlib.util.module_from_spec(spec)
-        sys.modules[name] = self.api
-        self.addCleanup(sys.modules.pop, name, None)
-        spec.loader.exec_module(self.api)
-        self.addCleanup(self.evict)
-
-    def evict(self):
-        for key in [key for key in sys.modules if key == self.api.PACKAGE or key.startswith(self.api.PACKAGE + ".")]:
-            del sys.modules[key]
-
-    def post(self, path, request):
-        response = asyncio.run(self.api.router.routes[path](request))
-        return response.status_code, response.content
-
-    def test_plugin_api_mounts_six_routes(self):
-        self.assertEqual(sorted(self.api.router.routes), ["/push/attest", "/push/challenge", "/push/register",
-                                                          "/push/renew", "/push/status", "/push/unregister"])
-
-    def test_each_route_reads_its_own_body_limit(self):
-        relay = FakeRelay()
-        self.addCleanup(relay.close)
-        self.hermes.push_on(relay.url)
-        limit = self.push.bundled().limits.max_attest_body_bytes
-        body = encode({**ATTEST, "attestation": "a" * 3000})
-        self.assertGreater(len(body), self.push.bundled().limits.max_route_body_bytes)
-        self.assertEqual(self.post("/push/attest", Request(body))[0], 200)
-        self.assertEqual(self.post("/push/status", Request(body)), (400, {"detail": "invalid"}))
-        for path, value in (("/push/attest", ATTEST), ("/push/renew", RENEW)):
-            with self.subTest(path=path):
-                before = len(relay.requests)
-                self.assertEqual(self.post(path, Request(padded(value, limit)))[0], 200)
-                self.assertEqual(len(relay.requests), before + 1)
-                # declared length over the limit: refused before reading
-                over = Request(padded(value, limit + 1))
-                self.assertEqual(self.post(path, over), (400, {"detail": "invalid"}))
-                self.assertEqual(over.read, 0)
-                # no declared length: the stream is cut at 16385 bytes
-                streamed = Request(padded(value, limit + 1), headers={"content-length": ""})
-                self.assertEqual(self.post(path, streamed), (400, {"detail": "invalid"}))
-                self.assertEqual(len(relay.requests), before + 1, "16385 never reaches the relay")
-
-    def test_the_plugin_folder_loads_as_a_private_package(self):
-        package = self.api.load_package()
-        self.assertTrue(package.__name__.startswith("_hervi_push_routes_"))
-        self.assertNotIn("hermes_plugins", package.__name__)
-        self.assertIs(self.api.load_package(), package)
-        self.assertIn(package.__name__ + ".routes", sys.modules)
-        self.assertIsNot(package.routes, self.plugin.routes, "a copy of its own, never the hook's")
-
-    def test_requests_are_served_by_routes_py(self):
+        self.assertFalse(invoke("register", REGISTRATION)["registered"])
         self.hermes.push_on()
-        self.assertEqual(self.post("/push/register", Request(encode(REGISTRATION))),
-                         (200, {"schema_version": 1, "push": "on", "registered": True, "pass": "missing"}))
-        self.assertEqual(self.post("/push/status", Request(encode({"device_id": DEVICE}))),
-                         (200, {"schema_version": 1, "push": "on", "registered": True, "pass": "missing"}))
-        self.assertEqual(self.post("/push/unregister", Request(encode({"device_id": DEVICE}))),
-                         (200, {"schema_version": 1, "push": "on", "registered": False, "pass": "missing"}))
-        self.assertEqual(self.post("/push/status", Request(encode({"device_id": DEVICE}), admitted=False)),
-                         (401, {"detail": "Unauthorized"}))
-
-    def test_a_body_over_the_limit_is_not_read_past_it(self):
-        limit = self.push.bundled().limits.max_route_body_bytes
-        big = b"{" + b" " * (limit * 4) + b"}"
-        request = Request(big, headers={"content-length": ""})
-        self.assertEqual(self.post("/push/status", request), (400, {"detail": "invalid"}))
-        self.assertLessEqual(request.read, limit + 512)
-        declared = Request(big)
-        self.assertEqual(self.post("/push/status", declared), (400, {"detail": "invalid"}))
-        self.assertEqual(declared.read, 0, "a declared length over the limit is refused before reading")
-
-    def test_a_folder_that_will_not_load_is_unavailable(self):
-        self.api.PACKAGE = "_hervi_push_routes_broken"
-        self.api.PLUGIN_DIR = PLUGIN / "contract"  # no __init__.py there
-        self.assertEqual(self.post("/push/status", Request(encode({"device_id": DEVICE}))),
-                         (500, {"detail": "unavailable"}))
-        self.assertNotIn("_hervi_push_routes_broken", sys.modules)
+        self.assertTrue(invoke("register", REGISTRATION)["registered"])
+        status = invoke("status", {"device_id": DEVICE})
+        self.assertEqual(status, {"schema_version": 1, "push": "on", "registered": True, "pass": "missing"})
+        self.assertFalse(invoke("unregister", {"device_id": DEVICE})["registered"])
+        for secret in (DEVICE, TOKEN, KEY):
+            self.assertNotIn(secret, self.logs.text)
 
 
 if __name__ == "__main__":

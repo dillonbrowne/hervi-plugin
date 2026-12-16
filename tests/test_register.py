@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from . import _load, fakes
@@ -20,6 +22,36 @@ except ImportError:
 
 
 class RegisterTests(PluginTest):
+    def test_loading_profiles_never_changes_core_requests(self):
+        table = self.hermes.server_requests_table
+        table["plugin.request"] = object()
+        before = table.copy()
+        self.register()
+        self.register(fakes.RecordingContext())
+        self.assertEqual(table, before)
+
+    def test_tools_work_without_the_tui_gateway_or_its_session_records(self):
+        blocked = {key: None for key in sys.modules if key.startswith("tui_gateway")}
+        with mock.patch.dict(sys.modules, blocked):
+            self.ctx.request_client = mock.Mock(return_value=None)
+            self.register()
+            self.assertIn("hervi_location_get", self.ctx.tools)
+            self.call("hervi_location_get")
+            self.ctx.request_client.assert_called_once()
+            args = self.ctx.request_client.call_args
+            self.assertEqual(args.args[:2], (fakes.SID, "phone_tool"))
+            self.assertEqual(args.args[2]["tool"], "hervi_location_get")
+            self.assertEqual(args.kwargs, {"timeout": 300})
+
+    def test_no_client_request_api_means_no_bridge_even_with_a_legacy_gateway(self):
+        self.ctx.request_client = None
+        ctx = self.register()
+        self.assertEqual(list(ctx.tools), [])
+        self.assertEqual(list(ctx.hooks), [])
+        self.assertEqual(set(ctx.sections), {"hervi.files"})
+        self.assertIn("hervi", ctx.commands)
+        self.assertEqual(self.hermes.server_requests_table, {})
+
     def test_a_chat_wide_bridge_does_not_offer_access_to_personal_memories(self):
         # A shared login or the sole remaining socket can't identify the phone that submitted a queued turn.
         self.assertTrue({"hervi_memory_search", "hervi_memory_save"}.isdisjoint(self.register().tools))
@@ -35,8 +67,9 @@ class RegisterTests(PluginTest):
             self.assertNotIn('"x-', json.dumps(entry["schema"]))
             self.assertEqual(entry["description"], tool.description)
             expected = (self.plugin.health.tools_available if tool.family == "health"
-                        else self.plugin.bridge.in_dashboard_process)
+                        else self.plugin.tools.available)
             self.assertIs(entry["check_fn"], expected)
+            self.assertEqual(entry["default_platforms"], ("cli",))
             self.assertFalse(entry["is_async"] or entry["override"])
             self.assertTrue(callable(entry["handler"]))
             self.assertEqual(entry["handler"].__name__, f"hervi_phone_tool_{name}")
@@ -47,38 +80,37 @@ class RegisterTests(PluginTest):
         self.assertEqual((section["position"], section["max_chars"]), ("after_memory", 4000))
         self.assertTrue(callable(section["content"]))
         self.assertEqual(section["content"]({"platform": "cli"}), "")
-        self.assertIn("Your person's iPhone", section["content"]({"platform": "hervi"}))
+        self.assertIn("Your person's iPhone", section["content"]({"platform": "desktop", "client": "hervi"}))
         files = ctx.sections["hervi.files"]
         self.assertEqual((files["position"], files["max_chars"]), ("after_memory", 4000))
         self.assertIs(files["content"], self.plugin.prompt.render_files)
         command = ctx.commands["hervi"]
         self.assertTrue(callable(command["setup_fn"]) and callable(command["handler_fn"]))
 
-    def test_it_declares_the_server_request(self):
-        self.register()
-        self.assertIn("hervi.phone_tool", self.hermes.server_requests_table)
-
     def test_registering_twice_in_one_manager_keeps_the_first_prompt_section(self):
         ctx = self.register()
         first = ctx.sections["hervi.phone"]
         self.register(ctx)
         self.assertIs(ctx.sections["hervi.phone"], first)
-        self.assertEqual(len(self.hermes.server_requests_table), 1)
+        self.assertEqual(set(ctx.sections), {"hervi.files", "hervi.phone"})
 
-    def test_two_profile_homes_share_one_declaration(self):
+    def test_each_profile_keeps_its_own_request_client(self):
         first = self.register()
         other_name = "hermes_plugins.hervi__home_abcdef012345"
         other = _load.load_plugin(other_name)
         self.addCleanup(_load.evict, other_name)
         second = fakes.RecordingContext()
+        second.request_client = mock.Mock(return_value=None)
         other.register(second)
         self.assertEqual(list(second.tools), list(first.tools))
-        self.assertEqual(list(self.hermes.server_requests_table), ["hervi.phone_tool"])
-
-    def test_the_declaration_race_is_harmless(self):
-        self.hermes.declare_race = True
-        ctx = self.register()
-        self.assertEqual(len(ctx.tools), 20)
+        self.hermes.settle_early()
+        self.call("hervi_location_get", ctx=first)
+        self.assertEqual(len(self.hermes.sent), 1)
+        second.request_client.assert_not_called()
+        self.call("hervi_location_get", ctx=second)
+        second.request_client.assert_called_once()
+        self.assertEqual(len(self.hermes.sent), 1)
+        self.assertEqual(self.hermes.server_requests_table, {})
 
     def test_a_failing_tool_registration_leaves_the_others(self):
         self.ctx.fail_tool = "hervi_weather_get"
@@ -87,10 +119,10 @@ class RegisterTests(PluginTest):
         self.assertEqual(len(ctx.tools), 19)
         self.assertIn("hervi_weather_get isn't available", "\n".join(logs.output))
 
-    def test_the_config_self_check_warns_in_the_dashboard(self):
+    def test_the_config_self_check_explains_blockers(self):
         self.hermes.config = {"plugins": {"enabled": ["hervi"]}, "agent": {"disabled_toolsets": ["hervi_phone"]},
                               "dashboard": {"turn_isolation": True}}
-        with self.assertLogs("hermes_plugins.hervi", "WARNING") as logs:
+        with self.assertLogs("hermes_plugins.hervi", "DEBUG") as logs:
             self.register()
         text = "\n".join(logs.output)
         self.assertIn("The hervi_phone toolset is off (agent.disabled_toolsets lists hervi_phone)", text)
@@ -109,15 +141,14 @@ class RegisterTests(PluginTest):
         self.assertEqual(sorted(ctx.hooks), sorted(provides_hooks(PLUGIN / "plugin.yaml")))
         self.assertIn("Hervi push: 2 of 2 hooks registered (push is off in this profile)", self.logs.text)
 
-    def test_the_self_check_warns_about_a_relay_that_is_not_https(self):
+    def test_the_self_check_reports_a_relay_that_is_not_https(self):
         self.hermes.push_on("http://relay.example.org")
-        with self.assertLogs("hermes_plugins.hervi", "WARNING") as logs:
+        with self.assertLogs("hermes_plugins.hervi", "DEBUG") as logs:
             self.register()
         self.assertIn("push_relay must be https", "\n".join(logs.output))
 
 
-class OutsideTheDashboardTests(PluginTest):
-    dashboard = False
+class UnconfiguredTests(PluginTest):
 
     def test_the_cli_process_registers_too_and_logs_config_findings_quietly(self):
         self.hermes.config = {"agent": {"disabled_toolsets": ["hervi_phone"]}}
@@ -128,16 +159,16 @@ class OutsideTheDashboardTests(PluginTest):
 
 
 class TurnedOffTests(PluginTest):
-    without = ("tui_gateway.server_requests",)
+    without = ("hermes_cli.plugin_rpc",)
 
-    def test_a_hermes_without_the_internals_gets_no_tools_but_keeps_status(self):
+    def test_a_hermes_without_the_public_api_gets_no_tools_but_keeps_status(self):
         with self.assertLogs("hermes_plugins.hervi", "WARNING") as logs:
             ctx = self.register()
         self.assertEqual(ctx.tools, {})
-        # The note on showing files doesn't need the phone tools' internals; every Hervi chat gets it.
+        # The note on showing files doesn't need the phone tools' transport; every Hervi chat gets it.
         self.assertEqual(set(ctx.sections), {"hervi.files"})
         self.assertIn("hervi", ctx.commands)
-        self.assertIn("Hervi phone tools are off: this Hermes (0.22.5) lacks tui_gateway.server_requests",
+        self.assertIn("Hervi phone tools are off: this Hermes lacks hermes_cli.plugin_rpc",
                       "\n".join(logs.output))
         self.assertEqual(self.hermes.server_requests_table, {})
 
@@ -168,14 +199,6 @@ class BrokenTests(PluginTest):
         self.assertEqual(ctx.hooks, {})
         self.assertIn("Hervi push is off: push.json: version 2, not 1", "\n".join(logs.output))
 
-    def test_a_declaration_that_fails_registers_no_tools(self):
-        self.hermes.declare_error = TypeError("pydantic changed")
-        with self.assertLogs("hermes_plugins.hervi", "WARNING") as logs:
-            ctx = self.register()
-        self.assertEqual(ctx.tools, {})
-        self.assertIn("can't declare hervi.phone_tool (TypeError at fakes.py:", "\n".join(logs.output))
-        self.assertNotIn("pydantic changed", "\n".join(logs.output))
-
     def test_register_never_raises(self):
         class Hostile:
             def __getattr__(self, name):
@@ -190,6 +213,9 @@ class BrokenTests(PluginTest):
         class ProbeContext:
             plugin_id = "hermes_validate_probe_plugin"
             profile_name = "default"
+
+            def request_client(self, *args, **kwargs):
+                raise AssertionError("registration must not send a request")
 
             def register_tool(self, name, *args, **kwargs):
                 recorded.append(name)

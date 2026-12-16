@@ -40,7 +40,7 @@ class ToolsAvailableTests(PluginTest):
         health = self.plugin.health
         self.hermes.config = config(push=True)
         self.assertFalse(health.tools_available())
-        self.hermes.config = config(health=True)
+        self.hermes.config = config(phone_tools=True, health=True)
         self.assertTrue(health.tools_available())
 
     def test_health_tools_are_registered_hidden_by_their_check(self):
@@ -49,14 +49,10 @@ class ToolsAvailableTests(PluginTest):
         self.assertEqual(len(health_tools), 13)
         self.assertEqual([ctx.tools[name]["check_fn"]() for name in health_tools], [False] * 13)
         self.assertTrue(ctx.tools["hervi_location_get"]["check_fn"]())
-        self.hermes.config = config(health=True)
+        self.hermes.config = config(phone_tools=True, health=True)
         self.assertEqual([ctx.tools[name]["check_fn"]() for name in health_tools], [True] * 13)
 
-
-class OutsideTheDashboardTests(PluginTest):
-    dashboard = False
-
-    def test_health_tools_are_never_offered_outside_the_dashboard(self):
+    def test_health_alone_never_enables_phone_tools(self):
         self.hermes.config = config(health=True)
         self.assertFalse(self.plugin.health.tools_available())
 

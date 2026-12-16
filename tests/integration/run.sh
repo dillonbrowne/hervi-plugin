@@ -11,10 +11,7 @@
 #   --out DIR          where run folders and logs go (default plugin/tests/integration/.out, gitignored)
 #
 # With no --python: HERVI_HERMES_PYTHON, else the first ~/.hermes/installs venv (and HERVI_HERMES_SRC for its tree).
-# Example, both supported releases:
-#   plugin/tests/integration/run.sh \
-#     --python ~/.hermes/installs/*/environments/*/venv/bin/python --hermes-src ~/.hermes/hermes-agent \
-#     --python "$V023/venv/bin/python" --hermes-src "$V023_TREE"
+# Example: plugin/tests/integration/run.sh --python "$V104/venv/bin/python" --hermes-src "$V104_TREE"
 #
 # Every run gets an empty environment (env -i) with HOME, HERMES_HOME, HERMES_GATEWAY_LOCK_DIR, XDG_STATE_HOME and
 # TMPDIR inside its own folder, so nothing reads or writes ~/.hermes or finds another Hermes on this machine. The
@@ -63,9 +60,9 @@ for index in "${!PYTHONS[@]}"; do
   [ -x "$PY" ] || { echo "Not an interpreter: $PY" >&2; exit 2; }
   if [ -z "$TREE" ]; then
     TREE="$(env -i PATH="$SEARCH_PATH" "$PY" -I -c \
-      'import os, tui_gateway; print(os.path.dirname(os.path.dirname(os.path.abspath(tui_gateway.__file__))))')"
+      'import os, hermes_cli; print(os.path.dirname(os.path.dirname(os.path.abspath(hermes_cli.__file__))))')"
   fi
-  [ -f "$TREE/tui_gateway/server_requests.py" ] || { echo "Not a Hermes source tree: $TREE" >&2; exit 2; }
+  [ -f "$TREE/hermes_cli/plugin_rpc.py" ] || { echo "Need a Hermes 1.0.4+ source tree: $TREE" >&2; exit 2; }
   TREE="$(cd "$TREE" && pwd)"
   WORK="$(mktemp -d "$OUT/run.XXXXXX")"
   mkdir -p "$WORK/home" "$WORK/locks" "$WORK/state" "$WORK/user" "$WORK/tmp"

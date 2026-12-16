@@ -1,4 +1,4 @@
-"""The base class every plugin test uses: a fresh import of the plugin (as Hermes imports it) over fake internals."""
+"""The base class every plugin test uses: a fresh import of the plugin (as Hermes imports it) over public API fakes."""
 
 from __future__ import annotations
 
@@ -38,11 +38,10 @@ class PluginTest(unittest.TestCase):
     """`self.plugin` (the package), `self.hermes` (the fakes, installed), `self.ctx`, `self.logs`, and
     `self.worker` (a `FakeWorker` in place of the relay worker: nothing is sent unless a test sends it)."""
 
-    dashboard = True
     without: tuple = ()
 
     def setUp(self) -> None:
-        self.hermes = fakes.FakeHermes(dashboard=self.dashboard)
+        self.hermes = fakes.FakeHermes()
         self.hermes.install(without=self.without)
         self.addCleanup(self.hermes.uninstall)
         self.plugin = _load.load_plugin()
@@ -51,7 +50,7 @@ class PluginTest(unittest.TestCase):
         self.worker = fakes.FakeWorker()
         self.plugin.relay.WORKER = self.worker
         self.contract = self.plugin.load_contract()
-        self.ctx = fakes.RecordingContext()
+        self.ctx = fakes.RecordingContext(hermes=self.hermes)
         self.logs = CapturingHandler()
         root = logging.getLogger()
         root.addHandler(self.logs)

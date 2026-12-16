@@ -16,7 +16,7 @@ text, a name, a profile name or a URL.
 - `Registry` keeps the phones of one profile in Hermes's plugin state (`PluginState("hervi")`, key
   `push_devices`): at most `limits.max_devices_per_profile`, each dropped `limits.device_stale_days` after its last
   registration.
-- `decide` is the gating matrix: a push goes out only for a Hervi chat on the dashboard, from the top-level agent,
+- `decide` is the gating matrix: a push goes out only for a Hervi chat on the gateway, from the top-level agent,
   with no app attached, the switch on, a usable relay and a registered phone.
 
 Standard library only; nothing here touches Hermes (the plugin state comes in as an object with get/set).
@@ -406,18 +406,12 @@ def is_loopback(hostname: str) -> bool:
 class Chat:
     """What the bridge saw of the chat an event belongs to, as plain values."""
 
-    #: A process that serves dashboard chats (`hermes serve`), not a compute-host or plugin-host child.
-    dashboard: bool = False
-    sid: str = ""
-    #: `_sessions[sid]` exists.
-    found: bool = False
-    source: str = ""
     #: The chat's top-level agent's session id.
     agent_session_id: str = ""
-    #: The lineage root: the id the app lists the chat under ("" when it couldn't be read).
+    #: The canonical conversation id for a verified Hervi turn (empty for every other turn).
     chat_id: str = ""
-    #: Clients attached to the chat that answer server requests; None when this Hermes can't tell.
-    answering: Optional[int] = None
+    #: All attached viewers; None when this Hermes can't tell.
+    viewers: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -430,11 +424,8 @@ class Decision:
 # Why nothing is sent (the log says these; they never carry an id).
 NO_KIND = "nothing to notify"
 NOT_FINISHED = "the turn didn't finish"
-NOT_DASHBOARD = "not the dashboard process"
-NO_CHAT = "no dashboard chat"
 NOT_HERVI = "not a Hervi chat"
 SUB_AGENT = "a sub-agent's event"
-NO_CHAT_ID = "no chat id"
 CANT_TELL = "can't tell whether the app is attached"
 ATTACHED = "the app is attached"
 PUSH_OFF = "push is off"
@@ -448,27 +439,21 @@ def decide(kind: Optional[str], chat: Chat, *, push_on: bool, relay_ok: bool,
     """Whether an event notifies, and if not, why (the first gate that fails, cheapest first).
 
     `kind` is the push kind (None for an event that never notifies). `session_id` is the event's own session id:
-    it must be the chat's top-level agent's (sub-agents never notify); None skips that check (a phone-tool card
-    is on the phone whichever agent asked). `devices` is a count, or a callable the matrix calls last.
+    it must be the chat's top-level agent's (sub-agents never notify).
+    `devices` is a count, or a callable the matrix calls last.
     """
     if kind not in KINDS:
         return Decision(False, NO_KIND)
     if not finished:
         return Decision(False, NOT_FINISHED)
-    if not chat.dashboard:
-        return Decision(False, NOT_DASHBOARD)
-    if not chat.sid or not chat.found:
-        return Decision(False, NO_CHAT)
-    if chat.source != "hervi":
-        return Decision(False, NOT_HERVI)
-    if session_id is not None and (not session_id or session_id != chat.agent_session_id):
-        return Decision(False, SUB_AGENT)
-    if chat.answering is None:
-        return Decision(False, CANT_TELL)
-    if chat.answering > 0:
-        return Decision(False, ATTACHED)
     if not chat.chat_id:
-        return Decision(False, NO_CHAT_ID)
+        return Decision(False, NOT_HERVI)
+    if not session_id or session_id != chat.agent_session_id:
+        return Decision(False, SUB_AGENT)
+    if chat.viewers is None:
+        return Decision(False, CANT_TELL)
+    if chat.viewers > 0:
+        return Decision(False, ATTACHED)
     if not push_on:
         return Decision(False, PUSH_OFF)
     if not relay_ok:

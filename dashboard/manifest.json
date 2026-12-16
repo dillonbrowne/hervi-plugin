@@ -1,8 +1,0 @@
-{
-  "name": "hervi",
-  "label": "Hervi",
-  "description": "Hervi push registration: the Hervi app's routes for notifications when it's closed. No page.",
-  "version": "0.3.0",
-  "tab": {"path": "/hervi", "hidden": true},
-  "api": "plugin_api.py"
-}

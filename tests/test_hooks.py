@@ -1,5 +1,4 @@
-"""The push hooks end to end over fake internals: registered by register(), gated by what the bridge sees, and
-only ever queueing (the worker is a FakeWorker). Plus the phone-tool card's approval push from tools.py."""
+"""Push hooks use a turn's own public identity, canonical id and viewers, and only queue work."""
 
 from __future__ import annotations
 
@@ -31,7 +30,8 @@ class HookTest(PluginTest):
     def setUp(self) -> None:
         super().setUp()
         self.hermes.push_on(RELAY)
-        self.hermes.attach(SID, 0)
+        self.hermes.viewers = []
+        self.hermes.session_env["HERMES_SESSION_CHAT_ID"] = fakes.ROOT_ID
         self.register()
         self.add_device()
 
@@ -93,17 +93,15 @@ class ReplyTests(HookTest):
                 self.end(**changes)
                 self.assertNothingQueued("the turn didn't finish")
 
-    def test_the_root_falls_back_to_the_agent_s_session_id(self):
-        self.hermes.agent.root = None
+    def test_no_canonical_chat_id_never_falls_back_to_an_agent_id(self):
+        self.hermes.session_env.pop("HERMES_SESSION_CHAT_ID")
         self.end()
-        expected = self.plugin.push.chat_tag(KEY, fakes.AGENT_SESSION_ID)
-        self.assertEqual(self.worker.jobs[0].tag, expected)
-        self.worker.jobs.clear()
-        self.hermes.agent.error = RuntimeError("db closed")
-        self.hermes.agent.root = "ignored"
-        self.plugin.hooks._debouncer = None
-        self.end()
-        self.assertEqual(self.worker.jobs[0].tag, expected)
+        self.assertNothingQueued("not a Hervi chat")
+
+    def test_a_compressed_agent_id_does_not_change_the_chat_tag(self):
+        self.hermes.session_env["HERMES_SESSION_ID"] = "another-agent"
+        self.end(session_id="another-agent")
+        self.assertEqual(self.worker.jobs[0].tag, self.plugin.push.chat_tag(KEY, fakes.ROOT_ID))
 
 
 class GateTests(HookTest):
@@ -127,12 +125,12 @@ class GateTests(HookTest):
     def test_a_chat_from_another_app(self):
         for source in ("desktop", "tui", "", None):
             with self.subTest(source=source):
-                self.hermes.sessions[SID]["source"] = source
+                self.hermes.source = source
                 self.end()
                 self.assertNothingQueued("not a Hervi chat")
 
     def test_the_platform_alone_is_never_trusted(self):
-        self.hermes.sessions[SID]["source"] = "desktop"
+        self.hermes.source = "desktop"
         self.hermes.session_env["HERMES_SESSION_SOURCE"] = "hervi"
         with mock.patch.dict(os.environ, {"HERMES_PLATFORM": "hervi"}):
             self.end(platform="hervi")
@@ -146,50 +144,36 @@ class GateTests(HookTest):
         self.assertNothingQueued()
 
     def test_an_attached_app(self):
-        self.hermes.attach(SID, 1)
+        self.hermes.viewers = [fakes.CLIENT]
         self.end()
         self.ask()
         self.assertNothingQueued("the app is attached")
 
-    def test_not_the_dashboard(self):
-        self.hermes.set_dashboard(False)
-        self.end()
-        self.assertNothingQueued("not the dashboard process")
-
-    def test_compute_host_and_plugin_host_children(self):
-        for name in ("HERMES_COMPUTE_HOST_CHILD", "HERMES_PLUGIN_HOST_PROCESS"):
-            with self.subTest(name), mock.patch.dict(os.environ, {name: "1"}):
-                self.end()
-                self.assertNothingQueued("not the dashboard process")
-
-    def test_no_chat_bound_or_an_unknown_chat(self):
-        self.hermes.session_env.pop("HERMES_UI_SESSION_ID")
-        self.end()
-        self.hermes.session_env["HERMES_UI_SESSION_ID"] = "ffffffff"
-        self.end()
-        self.assertNothingQueued("no dashboard chat")
-
-    def test_no_agent_yet(self):
-        self.hermes.sessions[SID].pop("agent")
-        self.end()
-        self.assertNothingQueued("a sub-agent's event")
-        self.plugin.hooks.phone_tool_waiting(60)
-        self.assertNothingQueued("no chat id")
-
-    def test_missing_answering_clients_means_no_push_and_one_warning(self):
-        for name in ("tui_gateway.server", "tui_gateway.session_transports"):
-            delattr(self.hermes.modules[name], "_session_answering_clients")
+    def test_no_viewer_data_means_no_push_and_one_warning(self):
+        self.hermes.viewers = None
         self.end()
         self.end()
         self.assertNothingQueued("can't tell whether the app is attached")
         warnings = [r for r in self.logs.records if r.levelname == "WARNING" and "attached" in r.getMessage()]
         self.assertEqual(len(warnings), 1)
-        self.assertIn("_session_answering_clients is missing", warnings[0].getMessage())
 
-    def test_the_lookup_falls_back_to_session_transports(self):
-        delattr(self.hermes.modules["tui_gateway.server"], "_session_answering_clients")
+    def test_no_agent_yet(self):
+        self.hermes.session_env.pop("HERMES_SESSION_ID")
         self.end()
-        self.assertEqual(self.kinds(), ["reply"])
+        self.assertNothingQueued("a sub-agent's event")
+
+    def test_automated_forked_delegated_and_unbound_events_never_notify(self):
+        for field, value in (("delegated", True), ("creator", None), ("submitter", None),
+                             ("origin", "process_notification"), ("fork", "side_question")):
+            with self.subTest(field=field), mock.patch.object(self.hermes, field, value):
+                self.end()
+                self.ask()
+                self.assertNothingQueued("not a Hervi chat")
+
+    def test_a_viewer_that_did_not_announce_itself_suppresses_push(self):
+        self.hermes.viewers = [{"name": None, "kind": None}]
+        self.end()
+        self.assertNothingQueued("the app is attached")
 
     def test_a_relay_that_isn_t_https_means_no_push_and_one_warning(self):
         self.hermes.config["plugins"]["entries"]["hervi"]["settings"]["push_relay"] = "http://relay.example.org"
@@ -236,11 +220,11 @@ class DebounceTests(HookTest):
         self.end()
         self.ask("clarify")
         self.assertEqual(self.kinds(), ["reply", "question"])
-        self.hermes.agent.root = "20261112_083954_88dfaf"  # another chat: another tag
+        self.hermes.session_env["HERMES_SESSION_CHAT_ID"] = "20261112_083954_88dfaf"  # another chat: another tag
         self.end()
         self.assertEqual(self.kinds(), ["reply", "question", "reply"])
         now[0] = 15.0
-        self.hermes.agent.root = "20261112_083416_19ab39"
+        self.hermes.session_env["HERMES_SESSION_CHAT_ID"] = "20261112_083416_19ab39"
         self.end()
         self.assertEqual(self.kinds(), ["reply", "question", "reply", "reply"])
 
@@ -260,42 +244,26 @@ class QueueTests(HookTest):
 
 
 class PhoneToolTests(HookTest):
-    def test_a_card_with_no_app_attached_queues_an_approval_for_as_long_as_it_waits(self):
-        self.hermes.settle_early()
-        self.call("hervi_location_get")
-        self.assertEqual(self.kinds(), ["approval"])
-        job = self.worker.jobs[0]
-        self.assertEqual((job.ttl_s, job.tag), (300, "Opu5vzecUHN-FdsYTlfoB7"))
-        self.assertEqual(len(self.hermes.sent), 1, "the card still went to the phone")
-
-    def test_the_card_s_wait_is_the_ttl(self):
-        self.hermes.settle_early()
-        ctx = fakes.RecordingContext(settings={"timeout_s": 45})
-        self.call("hervi_location_get", ctx=ctx)
-        self.assertEqual(self.worker.jobs[-1].ttl_s, 45)
+    def test_no_offline_card_or_approval_notification_for_a_non_replayable_request(self):
+        self.assertEqual(self.call("hervi_location_get")["error"], "not_available")
+        self.assertNothingQueued()
+        self.assertEqual(self.hermes.sent, [])
 
     def test_an_attached_app_shows_the_card_itself(self):
-        self.hermes.attach(SID, 1)
+        self.hermes.viewers = [fakes.CLIENT]
         self.hermes.settle_early()
         self.call("hervi_location_get")
-        self.assertNothingQueued("the app is attached")
+        self.assertEqual(len(self.hermes.sent), 1)
+        self.assertNothingQueued()
 
-    def test_a_sub_agent_s_card_still_notifies(self):
-        self.hermes.agent.session_id = "someone-else"
-        self.hermes.settle_early()
+    def test_a_child_cannot_wake_or_ask_the_phone(self):
+        self.hermes.delegated = True
         self.call("hervi_location_get")
-        self.assertEqual(self.kinds(), ["approval"])
-
-    def test_push_trouble_never_reaches_the_tool(self):
-        self.plugin.relay.WORKER = None
-        with mock.patch.object(self.plugin.relay, "worker", side_effect=RuntimeError("boom")):
-            self.hermes.settle_early()
-            result = self.call("hervi_location_get")
-        self.assertEqual(result["error"], "not_delivered")
-        self.assertIn("Hervi push approval: internal error RuntimeError", self.logs.text)
+        self.assertNothingQueued()
+        self.assertEqual(self.hermes.sent, [])
 
     def test_a_refused_call_sends_no_push(self):
-        self.hermes.sessions[SID]["source"] = "desktop"
+        self.hermes.source = "desktop"
         self.call("hervi_location_get")
         self.assertNothingQueued()
 
@@ -320,8 +288,8 @@ class EndToEndTests(HookTest):
         self.ask("clarify")
         self.ask("approval")
         self.hermes.settle_early()
-        self.hermes.agent.root = "20261112_083954_88dfaf"
-        self.call("hervi_location_get")
+        self.hermes.session_env["HERMES_SESSION_CHAT_ID"] = "20261112_083954_88dfaf"
+        self.ask("approval")
         self.assertTrue(self.plugin.relay.WORKER.flush(10))
         bodies = [request.body for request in self.relay.requests]
         self.assertEqual(sorted(body["kind"] for body in bodies),
@@ -341,13 +309,13 @@ class EndToEndTests(HookTest):
 
 
 class OutsideTests(HookTest):
-    def test_without_the_push_internals_no_hooks_but_tools_stay(self):
+    def test_without_the_push_state_api_no_hooks_but_tools_stay(self):
         sys.modules["hermes_cli.plugins_state"] = None
         ctx = fakes.RecordingContext()
         self.plugin.register(ctx)
         self.assertEqual(ctx.hooks, {})
         self.assertEqual(len(ctx.tools), 20)
-        self.assertIn("Hervi push is off: this Hermes (0.22.5) lacks hermes_cli.plugins_state", self.logs.text)
+        self.assertIn("Hervi push is off: this Hermes lacks hermes_cli.plugins_state", self.logs.text)
 
     def test_a_refused_hook_leaves_the_other(self):
         ctx = fakes.RecordingContext()

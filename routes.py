@@ -1,9 +1,7 @@
-"""The push routes' handlers: `POST /api/plugins/hervi/push/{status,register,unregister,challenge,attest,renew}`
-(contract `routes`).
+"""Session-authorized `plugin.hervi.push.*` RPCs. The contract defines the inner bodies.
 
-`dashboard/plugin_api.py` (the FastAPI glue Hermes mounts) hands each request here: `serve(route, body,
-request)` checks the dashboard's sensitive-route admission (`bridge.route_admitted`), then `handle` does the work
-with no Hermes at all:
+Hermes authenticates the caller and checks session:control and session ownership for a named session.
+The plugin refuses calls without that host-supplied session id, then validates the body:
 
 - the body is at most `body_limit(route)` (`limits.max_route_body_bytes`, or `max_attest_body_bytes` for attest and
   renew), JSON, and fits the route's request schema, else 400
@@ -15,16 +13,15 @@ with no Hermes at all:
 - `unregister` forgets the phone whatever the switch says, and answers the status;
 - the status answers carry `pass` (`missing`, `ok`, `expired` or `refused`: the asking phone's relay pass);
 - `challenge`, `attest` and `renew` are the phone's way to the relay's App Attest routes (the phone never talks to
-  the relay): the body goes to the relay unchanged and the answer is always HTTP 200 `{status, challenge|pass}`
+  the relay): the body goes to the relay unchanged and the answer is always code 200 `{status, challenge|pass}`
   with `status` ok, rejected, throttled, failed, `off` (the switch is off or the relay's address can't be used:
   the relay is never called) or `unreachable` (the relay never answered).
 
-Every id travels in the body, never the path, so no logged path carries one. The log gets the route, the HTTP
+Every id travels in the body, never the method, so no logged method carries one. The log gets the route, the
 status, the time taken and, for the three relay routes, the outcome word: never a challenge, pass, attestation,
 assertion, key id, token or the relay's address.
 
-It runs in the dashboard (the launch profile) and in a profile's plugin host child, where `register()` never ran:
-everything it needs comes from `bridge` at request time (the config, the plugin state).
+An RPC can change only the calling profile's plugin state and cannot read back tokens or keys.
 """
 
 from __future__ import annotations
@@ -53,25 +50,36 @@ RELAY_ROUTES = {"challenge": ("attest_challenge", "challenge"), "attest": ("atte
 LARGE_ROUTES = ("attest", "renew")
 
 
-def body_limit(route: str = "status") -> int:
-    """The most a route reads from a request body."""
-    try:
-        limits = push.bundled().limits
-        return limits.max_attest_body_bytes if route in LARGE_ROUTES else limits.max_route_body_bytes
-    except Exception:
-        return 16384 if route in LARGE_ROUTES else 2048
+def body_limit(route: str, contract: Optional[PushContract] = None) -> int:
+    limits = (contract or push.bundled()).limits
+    return limits.max_attest_body_bytes if route in LARGE_ROUTES else limits.max_route_body_bytes
 
 
-def serve(route: str, body: Optional[bytes], request: Any = None, *, bridge: Any = default_bridge) -> tuple:
-    """`(HTTP status, JSON body)` for one request. `body` is None when it was over the limit. Never raises."""
+def handler(route: str) -> Callable:
+    """Keep the host-authorized session id separate from the untrusted RPC params."""
+    def rpc(params: Any, *, session_id: Optional[str] = None, **_kwargs: Any) -> dict:
+        if not isinstance(session_id, str) or not session_id.strip():
+            return {"code": 401, "body": dict(UNAUTHORIZED)}
+        if (not isinstance(params, dict) or set(params) != {"session_id", "body"}
+                or params["session_id"] != session_id or not isinstance(params["body"], dict)):
+            return {"code": 400, "body": dict(INVALID)}
+        try:
+            body = json.dumps(params["body"], separators=(",", ":"), allow_nan=False).encode()
+        except (ValueError, TypeError, RecursionError):
+            return {"code": 400, "body": dict(INVALID)}
+        code, payload = serve(route, body)
+        return {"code": code, "body": payload}
+
+    return rpc
+
+
+def serve(route: str, body: Optional[bytes], *, bridge: Any = default_bridge) -> tuple:
+    """`(code, JSON body)` for one authorized request. Never raises."""
     started = time.monotonic()
     try:
-        if not bridge.route_admitted(request):
-            status, payload = 401, dict(UNAUTHORIZED)
-        else:
-            contract = push.bundled()
-            status, payload = handle(contract, route, body, config=bridge.read_config(),
-                                     registry=Registry(bridge.plugin_state(), contract))
+        contract = push.bundled()
+        status, payload = handle(contract, route, body, config=bridge.read_config(),
+                                 registry=Registry(bridge.plugin_state(), contract))
     except Exception as error:
         from .tools import _where
 
@@ -126,9 +134,7 @@ def _forward(contract: PushContract, route: str, request: dict, config: Mapping,
 
 
 def _parse(contract: PushContract, route: str, body: Optional[bytes]) -> Optional[dict]:
-    limits = contract.limits
-    limit = limits.max_attest_body_bytes if route in LARGE_ROUTES else limits.max_route_body_bytes
-    if not isinstance(body, (bytes, bytearray)) or not body or len(body) > limit:
+    if not isinstance(body, (bytes, bytearray)) or not body or len(body) > body_limit(route, contract):
         return None
     try:
         value = json.loads(bytes(body).decode("utf-8"))

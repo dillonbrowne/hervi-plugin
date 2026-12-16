@@ -1,8 +1,8 @@
 name: hervi
-version: 0.4.2
-description: "Lets the assistant ask the person's iPhone, through the Hervi app, to add and check reminders and calendar events, get the weather, find roughly where they are and, when the household turns it on, read their Apple Health data. Every request shows a card on the phone, and nothing runs until the person taps Allow. Optionally notifies the phone when the app is closed. Hervi app chats through hermes serve only."
+version: 0.5.0
+description: "Hervi phone tools for Hermes gateway clients that support plugin.request. Ask for reminders, calendar events, weather, approximate location and optional read-only Apple Health data with approval on the phone. Push is opt-in. The current App Store client uses the older dashboard protocol; see README for compatibility."
 kind: standalone
-requires_hermes: ">=0.22.5,<0.24"
+requires_hermes: ">=1.0.4,<1.1"
 platforms:
   - linux
   - macos
@@ -31,6 +31,10 @@ provides_tools:
   - hervi_health_symptoms
   - hervi_health_alcohol
 config_schema:
+  phone_tools:
+    type: bool
+    default: false
+    description: "Offer phone tools in a dedicated profile for a Hervi mobile client that handles plugin.request. Leave off for the legacy dashboard app."
   timeout_s:
     type: int
     default: 300
@@ -46,4 +50,4 @@ config_schema:
   push_relay:
     type: str
     default: "https://relay.hervi.app"
-    description: "The push relay's https address. It sees only each phone's notification token, the kind and two opaque tags."
+    description: "HTTPS relay for optional push. Receives App Attest exchanges, APNs tokens, environments, notification kinds, lifetimes, opaque tags and relay passes, never chat content."
